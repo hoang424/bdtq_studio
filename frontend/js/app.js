@@ -212,7 +212,7 @@ function addNodeAndConnect(type, presetParams = {}, anchorNodeId = null, explici
   const newNode = { id: uid(type.slice(0, 4)), type, x, y, params };
   state.nodes.push(newNode);
 
-  if (!explicitPos && parentNode && parentMeta?.hasOut && meta.hasIn) {
+  if (parentNode && parentMeta?.hasOut && meta.hasIn) {
     state.edges.push({ id: uid('e'), source: parentNode.id, target: newNode.id });
   }
   state.selectedId = newNode.id;
@@ -339,6 +339,14 @@ async function exportNotebook(previewOnly = false) {
   showToast(`Đã xuất .ipynb (${data.active_node_count} widget, bỏ qua ${data.skipped_node_count} khối rời)`);
 }
 
+function deleteNode(nid) {
+  if (!nid) return;
+  state.nodes = state.nodes.filter((n) => n.id !== nid);
+  state.edges = state.edges.filter((e) => e.source !== nid && e.target !== nid);
+  if (state.selectedId === nid) state.selectedId = state.nodes[0]?.id || null;
+  runWorkflow();
+}
+
 function loadPreset(key) {
   const p = PRESETS[key];
   if (!p) return;
@@ -359,12 +367,7 @@ async function init() {
     onDropNewWidget: (type, x, y) => {
       addNodeAndConnect(type, {}, null, { x, y });
     },
-    onDeleteNode: (nid) => {
-      state.nodes = state.nodes.filter((n) => n.id !== nid);
-      state.edges = state.edges.filter((e) => e.source !== nid && e.target !== nid);
-      if (state.selectedId === nid) state.selectedId = state.nodes[0]?.id || null;
-      runWorkflow();
-    },
+    onDeleteNode: deleteNode,
     onDeleteEdge: (eid) => {
       state.edges = state.edges.filter((e) => e.id !== eid);
       showToast('Đã ngắt dây nối');
@@ -484,12 +487,34 @@ async function init() {
     const newW = Math.min(window.innerWidth * 0.82, Math.max(340, window.innerWidth - e.clientX));
     inspEl.style.width = `${newW}px`;
   });
-  window.addEventListener('mouseup', () => { resizing = false; });
+  window.addEventListener('mouseup', () => {
+    if (resizing && window.Plotly && document.getElementById('plotly-live')) {
+      window.Plotly.Plots.resize('plotly-live');
+    }
+    resizing = false;
+  });
 
   const btnExpand = document.getElementById('btn-toggle-expand');
   btnExpand.addEventListener('click', () => {
     inspEl.classList.toggle('expanded');
     btnExpand.textContent = inspEl.classList.contains('expanded') ? '⤡ Thu gọn' : '⤢ Phóng to';
+    setTimeout(() => {
+      if (window.Plotly && document.getElementById('plotly-live')) {
+        window.Plotly.Plots.resize('plotly-live');
+      }
+    }, 60);
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+    const tag = document.activeElement?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || document.activeElement?.isContentEditable) return;
+    const modal = document.getElementById('nb-modal');
+    if (modal && !modal.hidden) return;
+    if (state.selectedId) {
+      e.preventDefault();
+      deleteNode(state.selectedId);
+    }
   });
 
   loadPreset('titanic_audit');

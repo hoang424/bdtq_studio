@@ -312,6 +312,47 @@ def main() -> None:
     assert ch5_res["knn"]["ui"]["predicted_label"] is not None
     _exec_notebook_cells(client.post("/api/export-ipynb", json=ch5_graph).json()["notebook"])
 
+    # 11. Verify Column Fit Stats, Violin+Strip, Ridgeline (normal & fallback), Multi-Boxplot default filter, Closed Radar Plotly
+    fit_graph = {
+        "nodes": [
+            {"id": "src", "type": "data_source", "params": {"source_type": "sample", "sample_id": "population"}},
+            {"id": "vstrip", "type": "dist_chart", "params": {"chart_type": "violin_strip", "x_col": "life_expectancy", "group_col": "country"}},
+            {"id": "ridge", "type": "dist_chart", "params": {"chart_type": "ridgeline", "x_col": "life_expectancy", "group_col": "country"}},
+            {"id": "mbox_auto", "type": "dist_chart", "params": {"chart_type": "multi_boxplot", "x_col": "population", "multi_cols": []}},
+            {"id": "radar_p", "type": "trend_chart", "params": {"chart_type": "radar_plotly", "group_col": "country", "y_cols": ["population", "income", "life_expectancy"]}},
+        ],
+        "edges": [
+            {"id": "e1", "source": "src", "target": "vstrip"},
+            {"id": "e2", "source": "src", "target": "ridge"},
+            {"id": "e3", "source": "src", "target": "mbox_auto"},
+            {"id": "e4", "source": "src", "target": "radar_p"},
+        ],
+    }
+    fit_res = client.post("/api/execute", json=fit_graph).json()["nodes"]
+    for nid in ("src", "vstrip", "ridge", "mbox_auto", "radar_p"):
+        assert fit_res[nid]["status"] == "ok", f"Fit/Dist node {nid} failed: {fit_res[nid]}"
+    pop_cols = {c["name"]: c for c in fit_res["src"]["column_profiles"]}
+    assert pop_cols["life_expectancy"]["n_valid"] == 80
+    assert pop_cols["life_expectancy"]["skew"] is not None
+    assert "outlier_count" in pop_cols["life_expectancy"] and "is_multimodal" in pop_cols["life_expectancy"]
+    assert fit_res["mbox_auto"]["subtitle"] == "multi_boxplot: 3 cột"
+    assert "cols = ['population', 'income', 'life_expectancy']" in fit_res["mbox_auto"]["cell_preview"]["code"]
+    r_trace = fit_res["radar_p"]["ui"]["plotly_json"]["data"][0]
+    assert len(r_trace["r"]) == 4 and r_trace["r"][0] == r_trace["r"][-1] and r_trace["theta"][0] == r_trace["theta"][-1]
+    _exec_notebook_cells(client.post("/api/export-ipynb", json=fit_graph).json()["notebook"])
+
+    # Ridgeline fallback when dataset has no categorical column (dem_xe)
+    rfb_graph = {
+        "nodes": [
+            {"id": "src", "type": "data_source", "params": {"source_type": "sample", "sample_id": "dem_xe"}},
+            {"id": "rfb", "type": "dist_chart", "params": {"chart_type": "ridgeline", "x_col": "so_xe"}},
+        ],
+        "edges": [{"id": "e1", "source": "src", "target": "rfb"}],
+    }
+    rfb_res = client.post("/api/execute", json=rfb_graph).json()["nodes"]
+    assert rfb_res["rfb"]["status"] == "ok" and any("Ridgeline" in w for w in rfb_res["rfb"]["warnings"])
+    _exec_notebook_cells(client.post("/api/export-ipynb", json=rfb_graph).json()["notebook"])
+
     print("ALL CHECKS PASSED")
 
 

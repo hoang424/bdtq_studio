@@ -299,6 +299,38 @@ def infer_column_profiles(
         if scale in ("numerical_continuous", "numerical_discrete") and quantitative_subtype is None and pd.api.types.is_numeric_dtype(s) and len(non_null) > 0:
             quantitative_subtype = "ratio" if float(non_null.min()) >= 0 else "interval"
 
+        n_valid = int(len(non_null))
+        skew_val: float | None = None
+        outlier_count = 0
+        is_multimodal = False
+        if scale in ("numerical_continuous", "numerical_discrete") and pd.api.types.is_numeric_dtype(s) and len(non_null) >= 4:
+            vals = non_null.to_numpy(dtype=float)
+            vals = vals[np.isfinite(vals)]
+            if len(vals) >= 4:
+                std_val = float(np.std(vals, ddof=1))
+                if std_val > 0:
+                    raw_skew = float(pd.Series(vals).skew())
+                    if np.isfinite(raw_skew):
+                        skew_val = round(raw_skew, 2)
+                q1, q3 = float(np.percentile(vals, 25)), float(np.percentile(vals, 75))
+                iqr = q3 - q1
+                if iqr > 0:
+                    outlier_count = int(((vals < q1 - 1.5 * iqr) | (vals > q3 + 1.5 * iqr)).sum())
+                if len(vals) >= 20 and std_val > 0:
+                    n_bins = min(12, max(6, len(vals) // 8))
+                    counts, _ = np.histogram(vals, bins=n_bins)
+                    max_c = int(counts.max()) if len(counts) else 0
+                    if max_c > 0:
+                        padded = [0, *counts.tolist(), 0]
+                        peaks = sum(
+                            1
+                            for i in range(1, len(padded) - 1)
+                            if padded[i] > padded[i - 1]
+                            and padded[i] > padded[i + 1]
+                            and padded[i] >= 0.25 * max_c
+                        )
+                        is_multimodal = peaks >= 2
+
         sample_vals = [str(v) for v in non_null.head(3).tolist()]
         role = "target" if target_col and col_str == target_col else ("ignore" if scale in ("empty", "id_index") else "feature")
 
@@ -313,6 +345,10 @@ def infer_column_profiles(
                 "n_missing": n_missing,
                 "missing_pct": missing_pct,
                 "n_unique": n_unique,
+                "n_valid": n_valid,
+                "skew": skew_val,
+                "outlier_count": outlier_count,
+                "is_multimodal": is_multimodal,
                 "sample_values": sample_vals,
             }
         )

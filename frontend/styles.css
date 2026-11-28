@@ -21,6 +21,10 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 html, body {
   margin: 0;
   padding: 0;
@@ -361,6 +365,10 @@ body {
   stroke: var(--orange);
   stroke-width: 2.5;
   stroke-dasharray: 6 4;
+  pointer-events: none;
+}
+.wire-preview[hidden] {
+  display: none;
 }
 
 .nodes-layer {
@@ -927,3 +935,117 @@ table.data-table th {
   box-shadow: var(--shadow-md);
 }
 .toast.warn { background: #b45309; }
+
+/* Categorized Chart Picker */
+.chart-picker-wrap {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-muted);
+  padding: 10px;
+}
+.chart-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.chart-picker-current {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+.chart-picker-toggle {
+  border: 1px solid var(--border-strong);
+  background: #fff;
+  color: #334155;
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.chart-picker-toggle:hover {
+  border-color: var(--orange);
+  color: var(--orange-dark);
+}
+.chart-picker-body {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.data-fit-banner {
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1e40af;
+  border-radius: 7px;
+  padding: 7px 9px;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.chart-cat-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.chart-cat-title {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.35px;
+  color: #475569;
+}
+.chart-card-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.chart-card {
+  text-align: left;
+  background: #fff;
+  border: 1.5px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 9px;
+  cursor: pointer;
+  transition: border-color 0.14s, box-shadow 0.14s, background 0.14s;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.chart-card:hover {
+  border-color: #94a3b8;
+  box-shadow: var(--shadow-sm);
+}
+.chart-card.active {
+  border-color: var(--orange);
+  background: #fff7ed;
+  box-shadow: 0 0 0 2px rgba(249, 115, 22, 0.14);
+}
+.chart-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 4px;
+}
+.chart-card-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1.25;
+}
+.chart-card-desc {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.3;
+}
+.fit-badge {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 700;
+  color: #047857;
+  background: #d1fae5;
+  border: 1px solid #a7f3d0;
+  padding: 1px 5px;
+  border-radius: 999px;
+  white-space: nowrap;
+}

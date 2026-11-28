@@ -443,6 +443,34 @@ def _build_node_code(
             lines.append(f"fig.suptitle({repr(title)}, fontweight='bold', y=1.03)")
             lines.append("plt.tight_layout()")
             lines.append("plt.show()")
+        elif ctype == "ridgeline":
+            imports.update({"plt", "sbn"})
+            needs_okabe = True
+            rcol = context.get("ridge_col") or group_col
+            if rcol:
+                lines.append(f"cats = {in_var}['{rcol}'].dropna().astype(str).value_counts().index.tolist()[:6]")
+                lines.append("fig, axes = plt.subplots(len(cats), 1, figsize=(8, max(3.6, 1.35 * len(cats))), sharex=True)")
+                lines.append("axes = [axes] if len(cats) == 1 else list(axes)")
+                lines.append("for i, (ax, cat) in enumerate(zip(axes, cats)):")
+                lines.append(f"    sub = {in_var}[{in_var}['{rcol}'].astype(str) == cat]['{x_col}'].dropna()")
+                lines.append("    if len(sub) >= 2 and sub.nunique() > 1:")
+                lines.append("        sbn.kdeplot(x=sub, fill=True, alpha=0.65, color=OKABE_ITO[i % len(OKABE_ITO)], ax=ax)")
+                lines.append("    ax.set_yticks([])")
+                lines.append("    ax.set_ylabel(cat, rotation=0, ha='right', va='center', fontsize=9, fontweight='bold')")
+                lines.append("    sbn.despine(ax=ax, left=True)")
+                if xlabel:
+                    lines.append(f"axes[-1].set_xlabel({repr(xlabel)}, fontweight='bold')")
+                lines.append(f"fig.suptitle({repr(title)}, fontweight='bold', y=1.01)")
+                lines.append("plt.tight_layout()")
+                lines.append("plt.show()")
+            else:
+                lines.append("fig, ax = plt.subplots(figsize=(8, 4.6))")
+                lines.append(f"sbn.kdeplot(data={in_var}, x='{x_col}', fill=True, alpha=0.5, color=OKABE_ITO[0], ax=ax)")
+                lines.append(f"ax.set_title({repr(title)}, fontweight='bold')")
+                _append_axis_labels_code(lines, xlabel, ylabel, show_legend)
+                lines.append("sbn.despine()")
+                lines.append("plt.tight_layout()")
+                lines.append("plt.show()")
         elif ctype == "qq":
             imports.update({"plt", "sbn", "stats"})
             lines.append(f"fig, ax = plt.subplots(figsize=(7, 4.5))")
@@ -485,6 +513,13 @@ def _build_node_code(
                     lines.append(f"sbn.violinplot(data={data_expr}, x='{group_col}', y='{x_col}'{hue_arg}, legend=False, inner='quartile', ax=ax)")
                 else:
                     lines.append(f"sbn.violinplot(data={data_expr}, y='{x_col}', color=OKABE_ITO[0], inner='quartile', ax=ax)")
+            elif ctype == "violin_strip":
+                if group_col:
+                    lines.append(f"sbn.violinplot(data={data_expr}, x='{group_col}', y='{x_col}'{hue_arg}, legend=False, inner=None, alpha=0.45, ax=ax)")
+                    lines.append(f"sbn.stripplot(data={data_expr}, x='{group_col}', y='{x_col}'{hue_arg}, legend=False, size=3.5, alpha=0.65, jitter=True, ax=ax)")
+                else:
+                    lines.append(f"sbn.violinplot(data={data_expr}, y='{x_col}', color=OKABE_ITO[0], inner=None, alpha=0.45, ax=ax)")
+                    lines.append(f"sbn.stripplot(data={data_expr}, y='{x_col}', color='#1e293b', size=3.5, alpha=0.65, jitter=True, ax=ax)")
             elif ctype == "strip":
                 if group_col:
                     lines.append(f"sbn.stripplot(data={data_expr}, x='{group_col}', y='{x_col}'{hue_arg}, legend=False, alpha=0.6, jitter=True, ax=ax)")
@@ -494,7 +529,7 @@ def _build_node_code(
                 lines.append(f"sbn.ecdfplot(data={data_expr}, x='{x_col}'{hue_arg}, ax=ax)")
 
             if log_scale:
-                if ctype in ("boxplot", "violin", "strip"):
+                if ctype in ("boxplot", "violin", "violin_strip", "strip"):
                     lines.append("ax.set_yscale('log')")
                 else:
                     lines.append("ax.set_xscale('log')")
@@ -662,14 +697,18 @@ def _build_node_code(
 
         if ctype == "radar_plotly":
             imports.add("go")
+            closed_theta = (y_cols + [y_cols[0]]) if y_cols else y_cols
             lines.append("fig = go.Figure()")
             if group_col:
                 lines.append(f"radar_df = {in_var}.groupby('{group_col}')[{y_cols}].mean().head(5)")
                 lines.append("for name, row in radar_df.iterrows():")
-                lines.append(f"    fig.add_trace(go.Scatterpolar(r=row.values, theta={y_cols}, fill='toself', name=str(name)))")
+                lines.append("    vals = row.tolist()")
+                lines.append("    vals = vals + vals[:1] if vals else vals")
+                lines.append(f"    fig.add_trace(go.Scatterpolar(r=vals, theta={closed_theta}, fill='toself', name=str(name)))")
             else:
-                lines.append(f"means = {in_var}[{y_cols}].mean()")
-                lines.append(f"fig.add_trace(go.Scatterpolar(r=means.values, theta={y_cols}, fill='toself', name='Trung bình'))")
+                lines.append(f"means = {in_var}[{y_cols}].mean().tolist()")
+                lines.append("means = means + means[:1] if means else means")
+                lines.append(f"fig.add_trace(go.Scatterpolar(r=means, theta={closed_theta}, fill='toself', name='Trung bình'))")
             lines.append(f"fig.update_layout(title={repr(title)}, showlegend={show_legend}, polar=dict(radialaxis=dict(visible=True)))")
             lines.append("fig.show()")
         elif ctype == "radar":
@@ -1609,7 +1648,16 @@ def _execute_single_node(
         bins_list = _parse_bins_list(str(params.get("bins_list") or "5, 10, 20"))
         multi_cols = [c for c in (params.get("multi_cols") or []) if c in df_in.columns and pd.api.types.is_numeric_dtype(df_in[c])]
         if not multi_cols:
-            multi_cols = groups["numeric_all"][:8] or [x_col]
+            multi_cols = [c for c in groups["numeric_features"] if c.lower() not in ("year", "nam", "năm")][:8] or groups["numeric_all"][:8] or [x_col]
+
+        ridge_col = ""
+        if ctype == "ridgeline":
+            ridge_col = group_col or (_pick_default_cat(groups, profile_in, 0) if groups["categorical_all"] else "")
+            if ridge_col and ridge_col != group_col:
+                if limit_colors:
+                    plot_df[ridge_col], group_capped = _limit_top_categories(plot_df[ridge_col], 6)
+                else:
+                    plot_df[ridge_col] = plot_df[ridge_col].fillna("NA").astype(str)
 
         if ctype == "multi_bins_hist":
             fig, axes = plt.subplots(1, len(bins_list), figsize=(4.4 * len(bins_list), 4.2))
@@ -1640,6 +1688,39 @@ def _execute_single_node(
             extra_note = ("Các cột chứa outlier (IQR): " + ", ".join(out_notes)) if out_notes else "Không phát hiện outlier (IQR) ở các cột đã chọn."
             fig.suptitle(title, fontweight="bold", y=1.03)
             plt.tight_layout()
+        elif ctype == "ridgeline":
+            if ridge_col:
+                cats = plot_df[ridge_col].value_counts().index.tolist()[:6]
+                fig, axes = plt.subplots(len(cats), 1, figsize=(7.8, max(3.6, 1.35 * len(cats))), sharex=True)
+                axes_list = [axes] if len(cats) == 1 else list(axes)
+                for idx_r, (ax, cat) in enumerate(zip(axes_list, cats)):
+                    sub_vals = plot_df.loc[plot_df[ridge_col] == cat, x_col].dropna()
+                    c_ok = OKABE_ITO[idx_r % len(OKABE_ITO)]
+                    if len(sub_vals) >= 2 and sub_vals.nunique() > 1:
+                        sbn.kdeplot(x=sub_vals, fill=True, alpha=0.65, color=c_ok, ax=ax)
+                    elif len(sub_vals) >= 1:
+                        ax.axvline(float(sub_vals.iloc[0]), color=c_ok, linewidth=2.5)
+                    ax.set_yticks([])
+                    ax.set_ylabel(str(cat), rotation=0, ha="right", va="center", fontsize=9, fontweight="bold")
+                    ax.spines["top"].set_visible(False)
+                    ax.spines["right"].set_visible(False)
+                    ax.spines["left"].set_visible(False)
+                    if log_scale:
+                        ax.set_xscale("log")
+                if xlabel:
+                    axes_list[-1].set_xlabel(xlabel, fontweight="bold")
+                fig.suptitle(title, fontweight="bold", y=1.01)
+                plt.tight_layout()
+            else:
+                warnings.append("Bộ dữ liệu chưa có cột phân loại để phân tầng Ridgeline; đang hiển thị KDE đơn.")
+                fig, ax = plt.subplots(figsize=(7.6, 4.6))
+                sbn.kdeplot(data=plot_df, x=x_col, fill=True, alpha=0.5, color=OKABE_ITO[0], ax=ax)
+                if log_scale:
+                    ax.set_xscale("log")
+                _apply_ch3_style(ax, "y")
+                ax.set_title(title, fontweight="bold", pad=10)
+                _apply_labels_and_legend(ax, xlabel, ylabel, show_legend)
+                plt.tight_layout()
         else:
             fig, ax = plt.subplots(figsize=(7.6, 4.6))
             if ctype == "qq":
@@ -1665,6 +1746,13 @@ def _execute_single_node(
                         sbn.violinplot(data=plot_df, x=group_col, y=x_col, hue=group_col, legend=False, palette=pal_n, inner="quartile", ax=ax)
                     else:
                         sbn.violinplot(data=plot_df, y=x_col, color=OKABE_ITO[0], inner="quartile", ax=ax)
+                elif ctype == "violin_strip":
+                    if group_col:
+                        sbn.violinplot(data=plot_df, x=group_col, y=x_col, hue=group_col, legend=False, palette=pal_n, inner=None, alpha=0.45, ax=ax)
+                        sbn.stripplot(data=plot_df, x=group_col, y=x_col, hue=group_col, legend=False, palette=pal_n, size=3.5, alpha=0.65, jitter=True, ax=ax)
+                    else:
+                        sbn.violinplot(data=plot_df, y=x_col, color=OKABE_ITO[0], inner=None, alpha=0.45, ax=ax)
+                        sbn.stripplot(data=plot_df, y=x_col, color="#1e293b", size=3.5, alpha=0.65, jitter=True, ax=ax)
                 elif ctype == "strip":
                     if group_col:
                         sbn.stripplot(data=plot_df, x=group_col, y=x_col, hue=group_col, legend=False, palette=pal_n, alpha=0.6, jitter=True, ax=ax)
@@ -1674,7 +1762,7 @@ def _execute_single_node(
                     sbn.ecdfplot(data=plot_df, x=x_col, ax=ax, **hue_kw)
 
                 if log_scale:
-                    if ctype in ("boxplot", "violin", "strip"):
+                    if ctype in ("boxplot", "violin", "violin_strip", "strip"):
                         ax.set_yscale("log")
                     else:
                         ax.set_xscale("log")
@@ -1685,8 +1773,15 @@ def _execute_single_node(
             plt.tight_layout()
 
         ui = {"kind": "chart", "render_mode": "image", "image_base64": _fig_to_base64(fig), "extra_note": extra_note}
-        subtitle = f"{ctype}: {x_col}" + (f" theo {group_col}" if group_col else "")
-        code_ctx = {"x_col": x_col, "group_col": group_col, "group_capped": group_capped, "bins_list": bins_list, "multi_cols": multi_cols}
+        if ctype == "multi_boxplot":
+            subtitle = f"multi_boxplot: {len(multi_cols)} cột"
+        elif ctype == "multi_bins_hist":
+            subtitle = f"multi_bins_hist: {x_col} ({len(bins_list)} bins)"
+        elif ctype == "ridgeline":
+            subtitle = f"ridgeline: {x_col}" + (f" theo {ridge_col}" if ridge_col else "")
+        else:
+            subtitle = f"{ctype}: {x_col}" + (f" theo {group_col}" if group_col else "")
+        code_ctx = {"x_col": x_col, "group_col": group_col, "ridge_col": ridge_col, "group_capped": group_capped, "bins_list": bins_list, "multi_cols": multi_cols}
         df_out, profile_out = df_in, profile_in
 
     elif ntype == "amount_chart":
@@ -1886,15 +1981,20 @@ def _execute_single_node(
 
         if ctype == "radar_plotly":
             if len(y_cols) < 3:
+                warnings.append("Radar Chart hoạt động tốt nhất khi có từ 3 biến định lượng trở lên.")
                 y_cols = (groups["numeric_features"] or groups["numeric_all"])[:5]
+            closed_theta = y_cols + [y_cols[0]]
             fig = go.Figure()
             if group_col:
                 rdf = df_in.groupby(group_col)[y_cols].mean().head(5)
                 for idx, (name, row) in enumerate(rdf.iterrows()):
-                    fig.add_trace(go.Scatterpolar(r=row.values, theta=y_cols, fill="toself", name=str(name), line=dict(color=OKABE_ITO[idx % len(OKABE_ITO)])))
+                    r_vals = row.tolist()
+                    r_vals = r_vals + r_vals[:1] if r_vals else r_vals
+                    fig.add_trace(go.Scatterpolar(r=r_vals, theta=closed_theta, fill="toself", name=str(name), line=dict(color=OKABE_ITO[idx % len(OKABE_ITO)])))
             else:
-                means = df_in[y_cols].mean()
-                fig.add_trace(go.Scatterpolar(r=means.values, theta=y_cols, fill="toself", name="Trung bình"))
+                means = df_in[y_cols].mean().tolist()
+                means = means + means[:1] if means else means
+                fig.add_trace(go.Scatterpolar(r=means, theta=closed_theta, fill="toself", name="Trung bình"))
             fig.update_layout(title=title, showlegend=show_legend, height=460, polar=dict(radialaxis=dict(visible=True)))
             ui = {"kind": "chart", "render_mode": "plotly", "plotly_json": json.loads(fig.to_json())}
         elif ctype == "radar":

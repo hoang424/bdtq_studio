@@ -66,6 +66,15 @@ export class NodeCanvas {
     };
   }
 
+  _cancelWiring() {
+    this._wiring = null;
+    if (this.wirePreview) {
+      this.wirePreview.setAttribute('hidden', '');
+      this.wirePreview.style.display = 'none';
+      this.wirePreview.setAttribute('d', '');
+    }
+  }
+
   _bindEvents() {
     document.getElementById('btn-zoom-in').addEventListener('click', () => {
       this.scale = Math.min(1.8, this.scale + 0.12);
@@ -118,6 +127,19 @@ export class NodeCanvas {
       this.callbacks.onDropNewWidget(wtype, Math.max(20, Math.round(pt.x - 105)), Math.max(20, Math.round(pt.y - 32)));
     });
 
+    const cancelInteractions = () => {
+      if (this._panning) {
+        this._panning = null;
+        this.viewport.classList.remove('panning');
+      }
+      if (this._dragNode) {
+        this._dragNode = null;
+      }
+      if (this._wiring) {
+        this._cancelWiring();
+      }
+    };
+
     window.addEventListener('mousemove', (e) => {
       if (this._panning) {
         this.panX = this._panning.origX + (e.clientX - this._panning.startX);
@@ -125,10 +147,17 @@ export class NodeCanvas {
         this._applyTransform();
       } else if (this._dragNode) {
         const pt = this.clientToWorld(e.clientX, e.clientY);
+        this._dragNode.didMove = true;
         this._dragNode.node.x = Math.max(10, Math.round(pt.x - this._dragNode.offsetX));
         this._dragNode.node.y = Math.max(10, Math.round(pt.y - this._dragNode.offsetY));
-        this._dragNode.el.style.left = `${this._dragNode.node.x}px`;
-        this._dragNode.el.style.top = `${this._dragNode.node.y}px`;
+        const liveEl = this._dragNode.el?.isConnected
+          ? this._dragNode.el
+          : this.nodesLayer.querySelector(`.node-card[data-node-id="${this._dragNode.node.id}"]`);
+        if (liveEl) {
+          this._dragNode.el = liveEl;
+          liveEl.style.left = `${this._dragNode.node.x}px`;
+          liveEl.style.top = `${this._dragNode.node.y}px`;
+        }
         this.renderWiresOnly();
       } else if (this._wiring) {
         const pt = this.clientToWorld(e.clientX, e.clientY);
@@ -136,7 +165,8 @@ export class NodeCanvas {
         const sy = this._wiring.startY;
         const d = this._bezier(sx, sy, pt.x, pt.y);
         this.wirePreview.setAttribute('d', d);
-        this.wirePreview.hidden = false;
+        this.wirePreview.removeAttribute('hidden');
+        this.wirePreview.style.display = '';
       }
     });
 
@@ -150,14 +180,23 @@ export class NodeCanvas {
       }
       if (this._wiring) {
         const srcId = this._wiring.sourceId;
-        this._wiring = null;
-        this.wirePreview.hidden = true;
-        const targetPort = e.target.closest('.port-in');
-        const targetCard = e.target.closest('.node-card');
+        this._cancelWiring();
+        const targetPort = e.target.closest?.('.port-in');
+        const targetCard = e.target.closest?.('.node-card');
         const targetId = targetPort?.dataset.nodeId || targetCard?.dataset.nodeId;
         if (targetId && targetId !== srcId) {
           this.callbacks.onConnectNodes(srcId, targetId);
         }
+      }
+    });
+
+    window.addEventListener('blur', cancelInteractions);
+    window.addEventListener('contextmenu', () => {
+      if (this._wiring) this._cancelWiring();
+    });
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        cancelInteractions();
       }
     });
   }
@@ -262,13 +301,17 @@ export class NodeCanvas {
         if (e.target.closest('.node-del')) return;
         e.stopPropagation();
         const pt = this.clientToWorld(e.clientX, e.clientY);
+        const offsetX = pt.x - node.x;
+        const offsetY = pt.y - node.y;
+        this.callbacks.onSelectNode(node.id);
+        const liveCard = this.nodesLayer.querySelector(`.node-card[data-node-id="${node.id}"]`) || card;
         this._dragNode = {
           node,
-          el: card,
-          offsetX: pt.x - node.x,
-          offsetY: pt.y - node.y,
+          el: liveCard,
+          offsetX,
+          offsetY,
+          didMove: false,
         };
-        this.callbacks.onSelectNode(node.id);
       });
 
       card.addEventListener('click', (e) => {
