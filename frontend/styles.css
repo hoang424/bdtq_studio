@@ -180,8 +180,8 @@ body {
 
 /* Left Toolbox */
 .toolbox {
-  width: 228px;
-  min-width: 205px;
+  width: 256px;
+  min-width: 220px;
   background: var(--bg-surface);
   border-right: 1px solid var(--border);
   display: flex;

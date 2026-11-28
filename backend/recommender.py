@@ -40,7 +40,7 @@ def recommend_charts(
                     "preset_params": {"chart_type": "histogram", "x_col": c0, "bins": 15, "log_scale": bool(skew > 1.5 and s.min() > 0)},
                 },
                 {
-                    "title": "Density Plot (KDE)",
+                    "title": "Density plot (KDE)",
                     "mackinlay_rank": "Cao (Position)",
                     "lecture_ref": "Chương 2 (Slide 56) & Chương 4.1 (Slide 12)",
                     "reason": "Ước lượng mật độ xác suất liên tục mượt mà cho biến định lượng.",
@@ -48,7 +48,7 @@ def recommend_charts(
                     "preset_params": {"chart_type": "kde", "x_col": c0},
                 },
                 {
-                    "title": "Boxplot (Biểu đồ hộp)",
+                    "title": "Boxplot",
                     "mackinlay_rank": "Cao (Position)",
                     "lecture_ref": "Chương 2 (Slide 72) & Chương 4.1 (Slide 10)",
                     "reason": "Nhận diện ngay trung vị (median), IQR và các điểm ngoại lai (outliers).",
@@ -56,7 +56,7 @@ def recommend_charts(
                     "preset_params": {"chart_type": "boxplot", "x_col": c0},
                 },
                 {
-                    "title": "Violin Plot (Đa đỉnh / Mật độ)",
+                    "title": "Violin plot (Đa đỉnh / Mật độ)",
                     "mackinlay_rank": "Cao (Position + Area)",
                     "lecture_ref": "Chương 2 (Slide 60–61)",
                     "reason": "Thể hiện rõ cấu trúc nhiều đỉnh (multimodal) mà Boxplot không thấy được.",
@@ -80,7 +80,7 @@ def recommend_charts(
         nunique = int(df[c0].nunique(dropna=True))
         recs.append(
             {
-                "title": "Horizontal Bar Chart" if nunique > 5 else "Vertical Bar Chart",
+                "title": "Horizontal bar chart" if nunique > 5 else "Bar chart",
                 "mackinlay_rank": "Tối ưu #1 (Position & Length)",
                 "lecture_ref": "Chương 2 (Slide 36–37) & Chương 3 (Slide 63, 79)",
                 "reason": "So sánh chính xác tổng số/tần suất giữa các nhóm phân loại theo chiều dài thanh.",
@@ -90,7 +90,7 @@ def recommend_charts(
         )
         recs.append(
             {
-                "title": "Dot Plot",
+                "title": "Dot plot",
                 "mackinlay_rank": "Tối ưu #1 (Position)",
                 "lecture_ref": "Chương 2 (Slide 29–30)",
                 "reason": "Gọn mực (data-ink ratio cao), không ép trục phụ thuộc phải bắt đầu từ 0.",
@@ -101,11 +101,11 @@ def recommend_charts(
         if nunique <= 5:
             recs.append(
                 {
-                    "title": "Donut / Pie Chart",
+                    "title": "Donut chart / Pie chart",
                     "mackinlay_rank": "Trung bình (Angle/Area — chỉ dùng ≤ 5 nhóm)",
                     "lecture_ref": "Chương 2 (Slide 64–65)",
                     "reason": f"Biến '{c0}' chỉ có {nunique} nhóm (≤5), phù hợp thể hiện cơ cấu tỷ lệ phần trăm.",
-                    "widget_type": "amount_chart",
+                    "widget_type": "composition_chart",
                     "preset_params": {"chart_type": "donut", "cat_col": c0, "limit_colors": True},
                 }
             )
@@ -124,15 +124,15 @@ def recommend_charts(
                     "preset_params": {"chart_type": "boxplot", "x_col": n0, "group_col": c0},
                 },
                 {
-                    "title": "Violin + Strip / Density theo nhóm",
+                    "title": "Sina plot / Violin plot theo nhóm",
                     "mackinlay_rank": "Rất cao (Position)",
                     "lecture_ref": "Chương 2 (Slide 57, 60–63)",
                     "reason": f"So sánh mật độ phân phối chi tiết của '{n0}' theo '{c0}'.",
                     "widget_type": "dist_chart",
-                    "preset_params": {"chart_type": "violin", "x_col": n0, "group_col": c0},
+                    "preset_params": {"chart_type": "violin_strip", "x_col": n0, "group_col": c0},
                 },
                 {
-                    "title": "Bar Chart / Dot Plot giá trị trung bình",
+                    "title": "Bar chart / Dot plot giá trị trung bình",
                     "mackinlay_rank": "Tối ưu #1 (Position/Length)",
                     "lecture_ref": "Chương 2 (Slide 36) & Chương 4.2 (Slide 20)",
                     "reason": f"So sánh trung bình (mean) của '{n0}' theo từng nhóm '{c0}'.",
@@ -150,7 +150,7 @@ def recommend_charts(
         if len(num_cols) == 3:
             recs.append(
                 {
-                    "title": "Bubble Chart (3 biến định lượng)",
+                    "title": "Bubble chart (3 biến định lượng)",
                     "mackinlay_rank": "Cao (Position + Size)",
                     "lecture_ref": "Chương 2 (Slide 77: Bubble chart k > 2 biến)",
                     "reason": f"Biểu diễn tương quan '{x0}' – '{y0}' kết hợp kích thước bóng theo '{num_cols[2]}'.",
@@ -160,7 +160,7 @@ def recommend_charts(
             )
         recs.append(
             {
-                "title": "Scatter Plot" + (f" phân nhóm '{hue}'" if hue else ""),
+                "title": "Scatterplot" + (f" phân nhóm '{hue}'" if hue else ""),
                 "mackinlay_rank": "Tối ưu #1 cho tương quan (Position)",
                 "lecture_ref": "Chương 2 (Slide 75–76) & Chương 3 (Slide 85: Màu + Hình dạng)",
                 "reason": "Khám phá mối tương quan tuyến tính/phi tuyến và cụm điểm giữa 2 biến số.",
@@ -214,7 +214,7 @@ def recommend_charts(
             recs.extend(
                 [
                     {
-                        "title": "Grouped Bar Plot (2 biến phân loại)",
+                        "title": "Grouped bar plot (2 biến phân loại)",
                         "mackinlay_rank": "Tối ưu #1 (Position & Length)",
                         "lecture_ref": "Chương 2 (Slide 41) & Chương 4.2 (Slide 23)",
                         "reason": f"Đối sánh số lượng giữa '{cat_cols[0]}' và '{cat_cols[1]}' cạnh nhau.",
@@ -222,7 +222,7 @@ def recommend_charts(
                         "preset_params": {"chart_type": "grouped_bar", "cat_col": cat_cols[0], "subcat_col": cat_cols[1]},
                     },
                     {
-                        "title": "Stacked Bar Plot",
+                        "title": "Stacked bar plot",
                         "mackinlay_rank": "Cao (Length)",
                         "lecture_ref": "Chương 2 (Slide 42) & Chương 4.2 (Slide 23)",
                         "reason": "Thể hiện tổng cộng dồn và cơ cấu thành phần trong từng nhóm.",
@@ -234,18 +234,18 @@ def recommend_charts(
                         "mackinlay_rank": "Trung bình (Area)",
                         "lecture_ref": "Chương 2 (Slide 68: Nested Proportions ≤ 2 biến)",
                         "reason": "Chia diện tích hình chữ nhật theo tỷ lệ lồng nhau của 2 biến phân loại.",
-                        "widget_type": "amount_chart",
+                        "widget_type": "composition_chart",
                         "preset_params": {"chart_type": "treemap", "cat_col": cat_cols[0], "subcat_col": cat_cols[1]},
                     },
                 ]
             )
         recs.append(
             {
-                "title": f"Parallel Sets Plot ({len(cat_cols)} biến phân loại)",
+                "title": f"Parallel sets ({len(cat_cols)} biến phân loại)",
                 "mackinlay_rank": "Chuyên dụng cho >2 biến phân loại",
                 "lecture_ref": "Chương 2 (Slide 69–71) & Chương 4.2 (Slide 24)",
                 "reason": "Liên kết luồng tỷ lệ đồng thời qua nhiều biến định danh/thứ hạng bằng dải màu.",
-                "widget_type": "amount_chart",
+                "widget_type": "composition_chart",
                 "preset_params": {
                     "chart_type": "parallel_sets",
                     "cat_col": cat_cols[0],
@@ -260,7 +260,7 @@ def recommend_charts(
         recs.extend(
             [
                 {
-                    "title": "Line Plot (Xu thế theo thời gian)",
+                    "title": "Line graph (Xu thế theo thời gian)",
                     "mackinlay_rank": "Tối ưu #1 cho Time Series",
                     "lecture_ref": "Chương 2 (Slide 31) & Chương 4.2 (Slide 43–44)",
                     "reason": "Quan sát xu hướng biến thiên liên tục và đường trung bình động SMA.",
@@ -268,7 +268,7 @@ def recommend_charts(
                     "preset_params": {"chart_type": "line", "x_col": dt_cols[0], "y_cols": num_cols[:3], "smooth_window": 0},
                 },
                 {
-                    "title": "Stacked Area / Stream Graph",
+                    "title": "Stacked area / Stream graph",
                     "mackinlay_rank": "Cao (Area)",
                     "lecture_ref": "Chương 2 (Slide 33–35)",
                     "reason": "Thể hiện quy mô tích lũy hoặc dòng chảy của nhiều chuỗi theo thời gian.",
@@ -282,7 +282,7 @@ def recommend_charts(
     if len(num_cols) >= 3:
         recs.append(
             {
-                "title": "Heatmap Correlogram (Ma trận tương quan)",
+                "title": "Correlogram (Ma trận tương quan)",
                 "mackinlay_rank": "Tối ưu cho k biến định lượng",
                 "lecture_ref": "Chương 2 (Slide 45 & 86)",
                 "reason": f"Tổng hợp hệ số tương quan Pearson/Spearman giữa {len(num_cols)} biến số.",
@@ -292,7 +292,17 @@ def recommend_charts(
         )
         recs.append(
             {
-                "title": "Parallel Coordinates Plot",
+                "title": "Scatterplot matrix",
+                "mackinlay_rank": "Cao (Đa biến)",
+                "lecture_ref": "Chương 2",
+                "reason": "Xem toàn bộ cặp tương quan phân tán và phân phối từng biến trên đường chéo.",
+                "widget_type": "corr_chart",
+                "preset_params": {"chart_type": "scatter_matrix", "corr_cols": num_cols[:4], "hue_col": cat_cols[0] if cat_cols else ""},
+            }
+        )
+        recs.append(
+            {
+                "title": "Parallel coordinates",
                 "mackinlay_rank": "Cao (Đa chiều)",
                 "lecture_ref": "Chương 2 (Slide 81) & Chương 4.2 (Slide 38, 40)",
                 "reason": "Quan sát đồng thời hồ sơ dữ liệu qua nhiều trục song song.",
@@ -311,6 +321,19 @@ def recommend_charts(
                     "preset_params": {"algorithm": "pca", "n_components": 2, "feature_cols": num_cols, "auto_standardize": True},
                 }
             )
+
+    geo_cols = [c for c in valid_cols if c.lower() in ("country", "iso_alpha", "iso", "iso3", "lat", "lon", "latitude", "longitude")]
+    if geo_cols:
+        recs.append(
+            {
+                "title": "Choropleth / Bubble map (Không gian địa lý)",
+                "mackinlay_rank": "Nhóm 6 (Geospatial)",
+                "lecture_ref": "Chương 2 (Nhóm 6: Bản đồ địa lý)",
+                "reason": f"Dữ liệu có cột vị trí địa lý ({', '.join(geo_cols[:2])}), phù hợp trực quan hóa trên bản đồ thế giới.",
+                "widget_type": "geo_chart",
+                "preset_params": {"chart_type": "choropleth", "location_col": geo_cols[0], "val_col": num_cols[0] if num_cols else ""},
+            }
+        )
 
     if not recs and valid_cols:
         # Mixed fallback
@@ -349,13 +372,13 @@ def check_chart_guardrails(
     chart_type = str(params.get("chart_type", ""))
 
     # 1. Proportional ink violation: Bar chart + log scale
-    if chart_kind == "amount_chart" and chart_type in ("bar_v", "bar_h", "grouped_bar", "stacked_bar") and params.get("log_scale"):
+    if chart_kind in ("amount_chart", "composition_chart") and chart_type in ("bar_v", "bar_h", "grouped_bar", "stacked_bar") and params.get("log_scale"):
         warnings.append(
             "Chương 3 (Slide 71 — Proportional Ink): Không nên dùng Bar chart với thang đo Log vì chiều dài thanh phải tỷ lệ thuận từ gốc 0. Hãy đổi sang Dot plot khi bật Log scale."
         )
 
     # 2. Pie / Donut rules
-    if chart_kind == "amount_chart" and chart_type in ("pie", "donut"):
+    if chart_kind in ("amount_chart", "composition_chart") and chart_type in ("pie", "donut", "nested_pies"):
         cat_col = params.get("cat_col", "")
         if cat_col in df.columns:
             nunique = int(df[cat_col].nunique(dropna=True))

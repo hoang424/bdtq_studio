@@ -80,6 +80,17 @@ SAMPLE_DATASETS: dict[str, dict[str, Any]] = {
         "description": "100 mẫu lưu lượng xe qua giao lộ mỗi 20 phút (file .txt không Header) — chuẩn đề BT1 (3-Sigma & Độ lệch).",
         "chapter_hint": "Đề BT1",
     },
+    "world_geo": {
+        "id": "world_geo",
+        "name": "World_Geo.csv",
+        "path": SAMPLE_DATA_DIR / "World_Geo.csv",
+        "default_target": "region",
+        "default_sep": "comma",
+        "default_has_header": True,
+        "default_col_names": "",
+        "description": "Dữ liệu 24 quốc gia kèm mã ISO-3, tọa độ (lat/lon), GDP, dân số, tuổi thọ & CO2 — thực hành Nhóm 6 Không gian địa lý (Bubble map & Choropleth).",
+        "chapter_hint": "Nhóm 6 Địa lý",
+    },
 }
 
 SCALE_LABELS = {

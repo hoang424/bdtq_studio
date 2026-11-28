@@ -1,4 +1,4 @@
-import { WIDGET_META_MAP } from './widgets_meta.js';
+import { WIDGET_META_MAP } from './widgets_meta.js?v=6';
 
 const SCALE_OPTIONS = [
   ['nominal', 'Định danh (Nominal)'],
@@ -424,41 +424,31 @@ export class InspectorPanel {
         : 'Kết nối dữ liệu đầu vào để xem gợi ý theo phân phối.';
       const distGroups = [
         {
-          title: '1. Hình dạng & Đỉnh phân phối (1 biến)',
+          title: 'Biểu đồ chính (Nhóm 3. Phân phối)',
           items: [
-            { id: 'histogram', label: 'Histogram (Tần số)', desc: 'Chia bins xem hình dạng chuẩn hay lệch', fit: nValid >= 30 && absSkew <= 1.2 && !isMulti && !hasGroup },
-            { id: 'multi_bins_hist', label: 'Ghép nhiều Histogram', desc: 'So sánh 3 mức độ mịn bins cùng lúc (Ch2)', fit: nValid >= 40 },
-            { id: 'kde', label: 'Density Plot (KDE)', desc: 'Đường mật độ mượt, tốt khi so sánh nhóm/đa đỉnh', fit: nValid >= 50 && (isMulti || hasGroup) },
+            { id: 'histogram', label: 'Histogram', desc: 'Chia bins xem dữ liệu tập trung & độ lệch', fit: nValid >= 30 && absSkew <= 1.2 && !isMulti && !hasGroup },
+            { id: 'kde', label: 'Density plot', desc: 'Đường mật độ mượt, thấy rõ nhiều đỉnh', fit: nValid >= 50 && (isMulti || hasGroup) },
+            { id: 'boxplot', label: 'Boxplot', desc: 'Trung vị, IQR và phát hiện ngoại lai', fit: outliers > 0 || hasGroup },
+            { id: 'violin', label: 'Violin plot', desc: 'Boxplot + mật độ, thấy cấu trúc đa đỉnh', fit: nValid >= 40 && (isMulti || hasGroup) },
+            { id: 'strip', label: 'Strip chart', desc: 'Từng điểm thô, hợp mẫu nhỏ tránh che giấu', fit: nValid > 0 && nValid <= 80 },
+            { id: 'violin_strip', label: 'Sina plot', desc: 'Violin + Strip kết hợp mật độ & điểm thực', fit: nValid > 0 && nValid <= 250 && (hasGroup || isMulti) },
+            { id: 'ridgeline', label: 'Ridgeline plot', desc: 'Xếp lớp mật độ theo từng nhóm phân loại', fit: ridgeCatOk && nValid >= 40 },
           ],
         },
         {
-          title: '2. So sánh nhóm & Bắt Outliers',
+          title: 'Mở rộng phân tích (Bins / Outlier / Chuẩn tắc)',
           items: [
-            { id: 'boxplot', label: 'Boxplot (IQR & Outliers)', desc: 'Thấy nhanh trung vị, IQR và điểm ngoại lai', fit: outliers > 0 || hasGroup },
-            { id: 'multi_boxplot', label: 'Quét Boxplot nhiều cột', desc: 'Quét ngoại lai đồng loạt nhiều biến số', fit: numCols.length >= 3 },
-            { id: 'violin', label: 'Violin Plot', desc: 'Kết hợp Boxplot + mật độ để phát hiện đa đỉnh', fit: nValid >= 40 && (isMulti || hasGroup) },
-            { id: 'violin_strip', label: 'Violin + Strip (Sina)', desc: 'Vừa thấy hình mật độ vừa thấy từng điểm thực (Ch2)', fit: nValid > 0 && nValid <= 250 && (hasGroup || isMulti) },
-          ],
-        },
-        {
-          title: '3. Dữ liệu nhỏ & Phân tầng nhiều nhóm',
-          items: [
-            { id: 'strip', label: 'Strip Chart', desc: 'Hiện từng điểm thô, hợp mẫu nhỏ tránh che giấu', fit: nValid > 0 && nValid <= 80 },
-            { id: 'ridgeline', label: 'Ridgeline', desc: 'Xếp lớp mật độ nhiều nhóm theo trục X (Ch2)', fit: ridgeCatOk && nValid >= 40 },
-          ],
-        },
-        {
-          title: '4. Tích lũy & Kiểm định phân phối chuẩn',
-          items: [
-            { id: 'ecdf', label: 'ECDF (Tích lũy)', desc: 'Đọc bách phân vị chính xác, không phụ thuộc bins', fit: nValid >= 30 && absSkew >= 1 },
-            { id: 'qq', label: 'Q-Q Plot (Chuẩn tắc)', desc: 'Kiểm định biến có tuân theo phân phối chuẩn không', fit: nValid >= 20 && absSkew < 1.5 },
+            { id: 'multi_bins_hist', label: 'Multi-bins histogram', desc: 'So sánh 3 mức độ chia bins cùng lúc', fit: nValid >= 40 },
+            { id: 'multi_boxplot', label: 'Multi-column boxplot', desc: 'Quét ngoại lai đồng loạt nhiều biến số', fit: numCols.length >= 3 },
+            { id: 'ecdf', label: 'ECDF plot', desc: 'Phân phối tích lũy, không phụ thuộc bins', fit: nValid >= 30 && absSkew >= 1 },
+            { id: 'qq', label: 'Q-Q plot', desc: 'Kiểm định biến có theo phân phối chuẩn không', fit: nValid >= 20 && absSkew < 1.5 },
           ],
         },
       ];
       const hideX = ctype === 'multi_boxplot';
       const hideGroup = ctype === 'multi_boxplot' || ctype === 'multi_bins_hist' || ctype === 'qq';
       html += `
-        ${buildCategorizedPicker('Loại biểu đồ phân phối (Ch2)', ctype, distGroups, distHint)}
+        ${buildCategorizedPicker('Nhóm 3. Phân phối (Distribution) — Tập trung, phân tán, ngoại lai & đa đỉnh', ctype, distGroups, distHint)}
         ${hideX ? '' : `
           <div class="form-field">
             <label>Biến định lượng (X)</label>
@@ -497,44 +487,59 @@ export class InspectorPanel {
         </div>
         ${axisLabelsFields(p)}
       `;
-    } else if (node.type === 'amount_chart') {
-      const ctype = p.chart_type || 'bar_v';
+    } else if (node.type === 'amount_chart' || node.type === 'composition_chart') {
+      const isCompWidget = node.type === 'composition_chart';
+      const ctype = p.chart_type || (isCompWidget ? 'pie' : 'bar_v');
       const catColName = p.cat_col || catCols[0] || '';
       const cp = colProfiles.find((c) => c.name === catColName) || {};
       const nCat = cp.n_unique || 0;
       const hasSub = catCols.length >= 2;
       const statMode = p.stat_mode || 'raw';
+      const isLegacyCompType = ['pie', 'donut', 'nested_pies', 'marimekko', 'treemap', 'parallel_sets'].includes(ctype);
       const amtHint = catColName
         ? `Biến "${catColName}" có ${nCat} nhóm${hasSub ? `, hỗ trợ ghép thêm ${catCols.length - 1} biến phân loại khác` : ''}.`
-        : 'Kết nối dữ liệu để xem gợi ý biểu đồ tổng số & tỷ trọng.';
-      const amtGroups = [
+        : 'Kết nối dữ liệu để xem gợi ý biểu đồ phù hợp.';
+      const cmpGroups = [
         {
-          title: '1. So sánh độ lớn (1 biến phân loại)',
+          title: '1. So sánh 1 biến phân loại',
           items: [
-            { id: 'bar_v', label: 'Bar Chart (Đứng)', desc: 'Số lượng/giá trị chuẩn nhất khi ≤ 6 nhóm', fit: nCat >= 2 && nCat <= 6 },
-            { id: 'bar_h', label: 'Horizontal Bar (Ngang)', desc: 'Nhãn dài hoặc nhiều nhóm (> 6) đọc rất thoáng', fit: nCat > 6 },
-            { id: 'dot', label: 'Dot Plot (Ch2)', desc: 'Chấm gọn, tốt khi các giá trị sít nhau', fit: nCat >= 4 && nCat <= 15 },
+            { id: 'bar_v', label: 'Bar chart', desc: 'So sánh giá trị/tần suất giữa các nhóm (≤ 6 nhóm)', fit: nCat >= 2 && nCat <= 6 },
+            { id: 'bar_h', label: 'Horizontal bar chart', desc: 'Nhãn dài hoặc nhiều nhóm (> 6) đọc thoáng hơn', fit: nCat > 6 },
+            { id: 'dot', label: 'Dot plot', desc: 'Chấm gọn gàng, tốt khi giá trị gần nhau', fit: nCat >= 4 && nCat <= 15 },
           ],
         },
         {
-          title: '2. So sánh đa chiều (2+ biến phân loại)',
+          title: '2. So sánh đa nhóm (2+ biến)',
           items: [
-            { id: 'grouped_bar', label: 'Grouped Bar (2 biến)', desc: 'Đặt cạnh nhau để so sánh từng cặp nhóm', fit: hasSub && nCat <= 6 && statMode !== 'pct_group' },
-            { id: 'stacked_bar', label: 'Stacked Bar (2 biến)', desc: 'So sánh tổng & cơ cấu % trong từng nhóm', fit: hasSub && (statMode === 'pct_group' || nCat <= 6) },
-            { id: 'parallel_sets', label: 'Parallel Sets (Plotly)', desc: 'Luồng phân bổ qua nhiều biến phân loại', fit: catCols.length >= 3 },
-          ],
-        },
-        {
-          title: '3. Cơ cấu & Tỷ trọng (%)',
-          items: [
-            { id: 'pie', label: 'Pie Chart', desc: 'Tỷ trọng phần trăm trực quan khi ≤ 4 nhóm rõ rệt', fit: nCat >= 2 && nCat <= 4 },
-            { id: 'donut', label: 'Donut Chart', desc: 'Gọn nhẹ hơn Pie cho cơ cấu ≤ 5 nhóm', fit: nCat >= 2 && nCat <= 5 },
-            { id: 'treemap', label: 'Treemap (Plotly)', desc: 'Biểu diễn tỷ trọng phân cấp hoặc nhiều nhóm', fit: nCat >= 5 || hasSub },
+            { id: 'grouped_bar', label: 'Grouped bar plot', desc: 'Đặt cạnh nhau để đối chiếu từng cặp nhóm', fit: hasSub && nCat <= 6 && statMode !== 'pct_group' },
+            { id: 'stacked_bar', label: 'Stacked bar plot', desc: 'So sánh tổng & thành phần trong từng danh mục', fit: hasSub && (statMode === 'pct_group' || nCat <= 6) },
           ],
         },
       ];
+      const compGroups = [
+        {
+          title: '1. Thành phần cơ bản (1 biến)',
+          items: [
+            { id: 'pie', label: 'Pie chart', desc: 'Tỷ trọng phần trăm trực quan khi ≤ 4 nhóm rõ rệt', fit: nCat >= 2 && nCat <= 4 },
+            { id: 'donut', label: 'Donut chart', desc: 'Gọn nhẹ hơn Pie cho cơ cấu ≤ 5 nhóm', fit: nCat >= 2 && nCat <= 5 },
+          ],
+        },
+        {
+          title: '2. Tỷ trọng lồng nhau & phân cấp (2+ biến)',
+          items: [
+            { id: 'nested_pies', label: 'Nested pies', desc: '2 vòng tròn đồng tâm thể hiện tỷ lệ lồng nhau', fit: hasSub && nCat <= 5 },
+            { id: 'marimekko', label: 'Marimekko chart', desc: 'Cột 2 chiều: độ rộng & chiều cao đều mang tỷ lệ', fit: hasSub && nCat <= 5 },
+            { id: 'treemap', label: 'Treemap', desc: 'Biểu diễn tỷ trọng phân cấp bằng diện tích chữ nhật', fit: nCat >= 5 || hasSub },
+            { id: 'parallel_sets', label: 'Parallel sets', desc: 'Luồng đóng góp qua nhiều biến phân loại', fit: catCols.length >= 3 },
+          ],
+        },
+      ];
+      const pickerTitle = isCompWidget
+        ? 'Nhóm 5. Tỷ trọng và thành phần (Composition) — Thành phần đóng góp vào tổng thể'
+        : 'Nhóm 1. So sánh (Comparison) — Giá trị giữa các nhóm, đối tượng hoặc danh mục';
+      const groupsToShow = isCompWidget ? compGroups : (isLegacyCompType ? [...cmpGroups, ...compGroups] : cmpGroups);
       html += `
-        ${buildCategorizedPicker('Loại biểu đồ Tổng số & Tỷ lệ', ctype, amtGroups, amtHint)}
+        ${buildCategorizedPicker(pickerTitle, ctype, groupsToShow, amtHint)}
         <div class="form-field">
           <label>Chế độ giá trị (Số lượng / Tỷ lệ %)</label>
           <select data-param="stat_mode">
@@ -548,13 +553,15 @@ export class InspectorPanel {
           <select data-param="cat_col">${colOpts(usableCols, catColName)}</select>
         </div>
         <div class="form-field">
-          <label>Biến phân loại phụ (2 biến / Parallel Sets)</label>
+          <label>Biến phân loại phụ (2+ biến / Nested / Marimekko)</label>
           <select data-param="subcat_col">${colOpts(catCols, p.subcat_col || '', true)}</select>
         </div>
-        <div class="form-field">
-          <label>Chia lưới theo biến thứ 3 (Facet)</label>
-          <select data-param="facet_col">${colOpts(catCols, p.facet_col || '', true, '-- Không chia lưới --')}</select>
-        </div>
+        ${isCompWidget ? '' : `
+          <div class="form-field">
+            <label>Chia lưới theo biến thứ 3 (Facet)</label>
+            <select data-param="facet_col">${colOpts(catCols, p.facet_col || '', true, '-- Không chia lưới --')}</select>
+          </div>
+        `}
         <div class="form-field">
           <label>Biến giá trị &amp; Phép tổng hợp</label>
           <div style="display:flex;gap:6px">
@@ -569,13 +576,13 @@ export class InspectorPanel {
         </div>
         ${ctype === 'parallel_sets' ? `
           <div class="form-field full">
-            <label>Thêm các chiều phân loại cho Parallel Sets</label>
+            <label>Thêm các chiều phân loại cho Parallel sets</label>
             ${multiPills('extra_cat_cols', catCols, p.extra_cat_cols)}
           </div>
         ` : ''}
         <div class="form-field full">
           <div style="display:flex;gap:14px;flex-wrap:wrap">
-            <label class="checkbox-row"><input type="checkbox" data-param="log_scale" ${p.log_scale ? 'checked' : ''} /><span>Thang đo Log</span></label>
+            ${isCompWidget ? '' : `<label class="checkbox-row"><input type="checkbox" data-param="log_scale" ${p.log_scale ? 'checked' : ''} /><span>Thang đo Log</span></label>`}
             <label class="checkbox-row"><input type="checkbox" data-param="limit_colors" ${p.limit_colors !== false ? 'checked' : ''} /><span>Gộp nhóm &gt;5 thành 'Khác'</span></label>
           </div>
         </div>
@@ -584,41 +591,55 @@ export class InspectorPanel {
     } else if (node.type === 'trend_chart') {
       const ctype = p.chart_type || 'line';
       const xp = colProfiles.find((c) => c.name === (p.x_col || '')) || {};
+      const nRowsEst = Math.max(0, ...colProfiles.map((c) => c.n_valid || 0));
       const ySelCount = (p.y_cols && p.y_cols.length) ? p.y_cols.length : Math.min(3, numCols.length);
       const trendHint = `Trục X "${p.x_col || 'Index'}" (${xp.scale || 'thứ tự dòng'}), đang chọn ${ySelCount} biến Y trong tổng ${numCols.length} biến số.`;
       const trendGroups = [
         {
-          title: '1. Chuỗi thời gian & Diễn biến theo thứ tự',
+          title: 'Biểu đồ chính (Nhóm 2. Xu hướng)',
           items: [
-            { id: 'line', label: 'Line Plot', desc: 'Xu thế tăng/giảm rõ nét & chính xác nhất', fit: true },
-            { id: 'area_overlap', label: 'Overlapping Area', desc: 'Nhấn mạnh độ lớn vùng dưới đường (≤ 3 chuỗi)', fit: ySelCount >= 1 && ySelCount <= 3 },
-            { id: 'area_stacked', label: 'Stacked Area', desc: 'Tổng tích lũy & phần đóng góp theo thời gian', fit: ySelCount >= 2 },
-            { id: 'stream_wiggle', label: 'Stream Graph (Wiggle)', desc: 'Dòng chảy tương đối khi có ≥ 3 chuỗi thời gian', fit: ySelCount >= 3 },
+            { id: 'line', label: 'Line graph', desc: 'Xu hướng tăng/giảm rõ nét & chính xác nhất', fit: true },
+            { id: 'area_overlap', label: 'Area graph', desc: 'Nhấn mạnh độ lớn vùng dưới đường (≤ 3 chuỗi)', fit: ySelCount >= 1 && ySelCount <= 3 },
+            { id: 'area_stacked', label: 'Stacked area', desc: 'Tổng tích lũy & phần đóng góp theo thời gian', fit: ySelCount >= 2 },
+            { id: 'stream_wiggle', label: 'Stream graph', desc: 'Dòng chảy tương đối khi có ≥ 3 chuỗi thời gian', fit: ySelCount >= 3 },
+            { id: 'spiral', label: 'Spiral plot', desc: 'Chuỗi xoắn ốc cực tốt cho dữ liệu chu kỳ dài', fit: nRowsEst >= 20 },
+            { id: 'slopegraph', label: 'Slopegraph', desc: 'Độ dốc thay đổi giữa 2 mốc thời gian / 2 biến', fit: (Boolean(p.x_col) && catCols.length >= 1) || numCols.length >= 2 },
           ],
         },
         {
-          title: '2. Hồ sơ đa chỉ số (Hệ tọa độ cực)',
+          title: 'Hồ sơ đa chỉ số (Hệ tọa độ cực)',
           items: [
-            { id: 'radar', label: 'Radar Chart (Polar)', desc: 'So sánh hồ sơ đa chiều (cần ≥ 3 biến số)', fit: numCols.length >= 3 && ySelCount >= 3 },
-            { id: 'radar_plotly', label: 'Radar Tương tác (Plotly)', desc: 'Radar tương tác phóng to/hover (cần ≥ 3 biến số)', fit: numCols.length >= 3 && ySelCount >= 3 },
+            { id: 'radar', label: 'Radar chart', desc: 'So sánh hồ sơ đa chiều (cần ≥ 3 biến số)', fit: numCols.length >= 3 && ySelCount >= 3 },
+            { id: 'radar_plotly', label: 'Radar chart (Plotly)', desc: 'Radar tương tác phóng to/hover (≥ 3 biến)', fit: numCols.length >= 3 && ySelCount >= 3 },
           ],
         },
       ];
       html += `
-        ${buildCategorizedPicker('Loại biểu đồ Xu thế & Hệ cực', ctype, trendGroups, trendHint)}
-        <div class="form-field">
-          <label>Trục X (hoặc Nhóm cho Radar)</label>
-          ${ctype.startsWith('radar')
-            ? `<select data-param="group_col">${colOpts(catCols, p.group_col || '', true)}</select>`
-            : `<select data-param="x_col">${colOpts(usableCols, p.x_col || '', true, '-- Chỉ số dòng (Index) --')}</select>`
-          }
-        </div>
-        <div class="form-field">
-          <label>Làm trơn SMA (cửa sổ trượt, 0 = tắt)</label>
-          <input type="number" min="0" max="50" data-param="smooth_window" value="${p.smooth_window ?? 0}" />
-        </div>
+        ${buildCategorizedPicker('Nhóm 2. Xu hướng (Trend) — Sự thay đổi theo thời gian hoặc thứ tự', ctype, trendGroups, trendHint)}
+        ${ctype === 'slopegraph' ? `
+          <div class="form-field">
+            <label>Trục thứ tự / Thời gian (X)</label>
+            <select data-param="x_col">${colOpts(usableCols, p.x_col || '', true, '-- Dùng 2 biến Y hoặc nửa đầu/cuối --')}</select>
+          </div>
+          <div class="form-field">
+            <label>Phân nhóm đường (Group)</label>
+            <select data-param="group_col">${colOpts(catCols, p.group_col || '', true)}</select>
+          </div>
+        ` : `
+          <div class="form-field">
+            <label>Trục X (hoặc Nhóm cho Radar)</label>
+            ${ctype.startsWith('radar')
+              ? `<select data-param="group_col">${colOpts(catCols, p.group_col || '', true)}</select>`
+              : `<select data-param="x_col">${colOpts(usableCols, p.x_col || '', true, '-- Chỉ số dòng (Index) --')}</select>`
+            }
+          </div>
+          <div class="form-field">
+            <label>Làm trơn SMA (cửa sổ trượt, 0 = tắt)</label>
+            <input type="number" min="0" max="50" data-param="smooth_window" value="${p.smooth_window ?? 0}" />
+          </div>
+        `}
         <div class="form-field full">
-          <label>Các biến định lượng (Y / các trục Radar)</label>
+          <label>Các biến định lượng (Y / các trục)</label>
           ${multiPills('y_cols', numCols, p.y_cols)}
         </div>
         ${axisLabelsFields(p)}
@@ -629,39 +650,46 @@ export class InspectorPanel {
       const corrHint = `Tập dữ liệu có ~${nRowsEst} dòng, ${numCols.length} biến định lượng và ${catCols.length} biến phân loại.`;
       const corrGroups = [
         {
-          title: '1. Hai đến ba biến liên tục',
+          title: 'Biểu đồ chính (Nhóm 4. Tương quan)',
           items: [
-            { id: 'scatter', label: 'Scatter Plot', desc: 'Quan hệ tuyến tính/phi tuyến giữa 2 biến (mẫu ≤ 400)', fit: numCols.length >= 2 && nRowsEst <= 400 },
-            { id: 'bubble', label: 'Bubble Chart (3+ biến)', desc: 'Thêm chiều thứ 3 qua kích thước bóng (mẫu ≤ 250)', fit: numCols.length >= 3 && nRowsEst <= 250 },
-            { id: 'hexbin', label: '2D Hexbin', desc: 'Gom ô lục giác chống chồng lắp điểm khi mẫu lớn (> 400)', fit: numCols.length >= 2 && nRowsEst > 400 },
+            { id: 'scatter', label: 'Scatterplot', desc: 'Quan hệ giữa 2 biến liên tục (mẫu ≤ 400)', fit: numCols.length >= 2 && nRowsEst <= 400 },
+            { id: 'bubble', label: 'Bubble chart', desc: 'Thêm chiều thứ 3 qua kích thước bóng (mẫu ≤ 250)', fit: numCols.length >= 3 && nRowsEst <= 250 },
+            { id: 'parallel_coords', label: 'Parallel coordinates', desc: 'Quan sát đồng thời nhiều biến số tách theo lớp', fit: numCols.length >= 3 && catCols.length >= 1 },
+            { id: 'scatter_matrix', label: 'Scatterplot matrix', desc: 'Lưới phân tán mọi cặp biến + histogram đường chéo', fit: numCols.length >= 3 && numCols.length <= 6 },
+            { id: 'heatmap', label: 'Correlogram', desc: 'Ma trận tương quan Pearson / Spearman mọi cặp số', fit: numCols.length >= 3 },
           ],
         },
         {
-          title: '2. Toàn bộ ma trận & Đa trục',
+          title: 'Mở rộng mật độ & tách lưới (Ch3)',
           items: [
-            { id: 'heatmap', label: 'Heatmap Correlogram', desc: 'Ma trận tương quan Pearson / Spearman mọi cặp số', fit: numCols.length >= 3 },
-            { id: 'parallel_coords', label: 'Parallel Coordinates', desc: 'Quan sát đồng thời nhiều biến số tách theo lớp', fit: numCols.length >= 3 && catCols.length >= 1 },
-          ],
-        },
-        {
-          title: '3. Tách lưới nhiều nhóm (Trellis)',
-          items: [
-            { id: 'small_multiples', label: 'Small Multiples (Trellis)', desc: 'Tách từng biểu đồ con theo biến phân loại', fit: catCols.length >= 1 && numCols.length >= 2 },
+            { id: 'hexbin', label: '2D Hexbin', desc: 'Gom ô lục giác chống chồng lắp khi mẫu lớn (> 400)', fit: numCols.length >= 2 && nRowsEst > 400 },
+            { id: 'small_multiples', label: 'Small multiples', desc: 'Tách từng biểu đồ con theo biến phân loại', fit: catCols.length >= 1 && numCols.length >= 2 },
           ],
         },
       ];
       html += `
-        ${buildCategorizedPicker('Loại biểu đồ Tương quan & Đa biến', ctype, corrGroups, corrHint)}
-        ${(ctype === 'heatmap' || ctype === 'parallel_coords') ? `
-          <div class="form-field">
-            <label>${ctype === 'heatmap' ? 'Hệ số tương quan' : 'Cột phân nhóm màu'}</label>
-            ${ctype === 'heatmap' ? `
+        ${buildCategorizedPicker('Nhóm 4. Tương quan (Relationship) — Mối quan hệ giữa các biến', ctype, corrGroups, corrHint)}
+        ${(ctype === 'heatmap' || ctype === 'parallel_coords' || ctype === 'scatter_matrix') ? `
+          ${ctype === 'heatmap' ? `
+            <div class="form-field">
+              <label>Hệ số tương quan</label>
               <select data-param="corr_method">
                 <option value="pearson" ${p.corr_method !== 'spearman' ? 'selected' : ''}>Pearson</option>
                 <option value="spearman" ${p.corr_method === 'spearman' ? 'selected' : ''}>Spearman</option>
               </select>
-            ` : `<select data-param="hue_col">${colOpts(catCols, p.hue_col || '')}</select>`}
-          </div>
+            </div>
+          ` : `
+            <div class="form-field">
+              <label>Cột phân nhóm màu (Hue)</label>
+              <select data-param="hue_col">${colOpts(catCols, p.hue_col || '', ctype === 'scatter_matrix')}</select>
+            </div>
+          `}
+          ${ctype === 'scatter_matrix' ? `
+            <div class="form-field">
+              <label>Độ đậm Alpha</label>
+              <input type="number" min="0.1" max="1" step="0.05" data-param="alpha" value="${p.alpha ?? 0.75}" />
+            </div>
+          ` : ''}
           <div class="form-field full">
             <label>Các biến định lượng đưa vào ma trận / trục</label>
             ${multiPills('corr_cols', numCols, p.corr_cols)}
@@ -703,6 +731,63 @@ export class InspectorPanel {
           </div>
         `}
         ${axisLabelsFields(p)}
+      `;
+    } else if (node.type === 'geo_chart') {
+      const ctype = p.chart_type || 'choropleth';
+      const geoLocCandidates = usableCols.filter((c) => ['country', 'iso_alpha', 'iso', 'iso3', 'region', 'nation'].includes(c.toLowerCase()));
+      const hasGeoLoc = geoLocCandidates.length > 0;
+      const hasLatLon = usableCols.some((c) => ['lat', 'latitude'].includes(c.toLowerCase())) && usableCols.some((c) => ['lon', 'lng', 'longitude'].includes(c.toLowerCase()));
+      const geoHint = hasGeoLoc || hasLatLon
+        ? `Phát hiện cột địa lý (${[...geoLocCandidates, ...(hasLatLon ? ['lat/lon'] : [])].slice(0, 3).join(', ')}) và ${numCols.length} chỉ số định lượng.`
+        : 'Chọn cột tên quốc gia / mã ISO-3 (hoặc dùng mẫu World_Geo.csv / Population.txt) để vẽ bản đồ.';
+      const geoGroups = [
+        {
+          title: 'Nhóm 6. Không gian địa lý (Geospatial)',
+          items: [
+            { id: 'bubble_map', label: 'Bubble map', desc: 'Đặt bong bóng tỷ lệ theo giá trị tại tọa độ / quốc gia', fit: hasLatLon || (hasGeoLoc && numCols.length >= 2) },
+            { id: 'choropleth', label: 'Choropleth', desc: 'Tô đậm nhạt từng quốc gia / vùng theo giá trị đo', fit: hasGeoLoc },
+          ],
+        },
+      ];
+      html += `
+        ${buildCategorizedPicker('Nhóm 6. Không gian địa lý (Geospatial) — Dữ liệu gắn với vị trí địa lý', ctype, geoGroups, geoHint)}
+        <div class="form-field">
+          <label>Cột Quốc gia / Mã ISO-3</label>
+          <select data-param="location_col">${colOpts(usableCols, p.location_col || geoLocCandidates[0] || '', true)}</select>
+        </div>
+        <div class="form-field">
+          <label>${ctype === 'bubble_map' ? 'Kích thước bong bóng (Size) & Tổng hợp' : 'Giá trị tô màu bản đồ & Tổng hợp'}</label>
+          <div style="display:flex;gap:6px">
+            <select data-param="${ctype === 'bubble_map' ? 'size_col' : 'val_col'}" style="flex:1">${colOpts(numCols, (ctype === 'bubble_map' ? p.size_col : p.val_col) || '', true, '-- Tự chọn / Đếm --')}</select>
+            <select data-param="agg_func" style="width:92px">
+              <option value="mean" ${(p.agg_func || 'mean') === 'mean' ? 'selected' : ''}>Mean</option>
+              <option value="sum" ${p.agg_func === 'sum' ? 'selected' : ''}>Sum</option>
+              <option value="median" ${p.agg_func === 'median' ? 'selected' : ''}>Median</option>
+              <option value="count" ${p.agg_func === 'count' ? 'selected' : ''}>Count</option>
+            </select>
+          </div>
+        </div>
+        ${ctype === 'bubble_map' ? `
+          <div class="form-field">
+            <label>Màu bong bóng (Tùy chọn)</label>
+            <select data-param="color_col">${colOpts(usableCols, p.color_col || '', true)}</select>
+          </div>
+          <div class="form-field">
+            <label>Vĩ độ (Lat) &amp; Kinh độ (Lon) nếu có</label>
+            <div style="display:flex;gap:6px">
+              <select data-param="lat_col" style="flex:1">${colOpts(numCols, p.lat_col || '', true, '-- Auto Lat --')}</select>
+              <select data-param="lon_col" style="flex:1">${colOpts(numCols, p.lon_col || '', true, '-- Auto Lon --')}</select>
+            </div>
+          </div>
+        ` : ''}
+        <div class="form-field">
+          <label>Tiêu đề bản đồ (Title)</label>
+          <input type="text" data-param="title" value="${esc(p.title || '')}" placeholder="Tự động nếu để trống" />
+        </div>
+        <div class="form-field">
+          <label>Chú thích (Colorbar / Legend)</label>
+          <label class="checkbox-row"><input type="checkbox" data-param="show_legend" ${p.show_legend !== false ? 'checked' : ''} /><span>Hiển thị thang màu</span></label>
+        </div>
       `;
     } else if (node.type === 'feature_selection') {
       html += `

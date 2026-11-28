@@ -1,0 +1,25 @@
+country,iso_alpha,region,lat,lon,gdp_per_capita,population_m,life_expectancy,co2_per_capita
+Vietnam,VNM,Asia,14.06,108.28,4346,100.3,74.6,3.3
+Japan,JPN,Asia,36.20,138.25,33834,124.5,84.5,8.5
+USA,USA,Americas,37.09,-95.71,81695,334.9,77.5,14.9
+Germany,DEU,Europe,51.17,10.45,52746,84.5,81.2,7.9
+Brazil,BRA,Americas,-14.24,-51.93,10044,216.4,75.9,2.2
+Thailand,THA,Asia,15.87,100.99,7171,71.8,79.7,3.8
+Singapore,SGP,Asia,1.35,103.82,84734,5.9,83.7,8.9
+Indonesia,IDN,Asia,-0.79,113.92,4941,277.5,71.1,2.6
+Malaysia,MYS,Asia,4.21,101.98,11649,34.3,76.3,8.1
+Philippines,PHL,Asia,12.88,121.77,3726,117.3,72.2,1.4
+China,CHN,Asia,35.86,104.20,12614,1410.7,78.6,8.0
+India,IND,Asia,20.59,78.96,2485,1428.6,67.7,1.9
+South Korea,KOR,Asia,35.91,127.77,33121,51.7,83.6,11.6
+Australia,AUS,Oceania,-25.27,133.78,64712,26.6,83.2,14.5
+New Zealand,NZL,Oceania,-40.90,174.89,48528,5.2,82.5,6.2
+United Kingdom,GBR,Europe,55.38,-3.44,48867,68.4,81.4,4.7
+France,FRA,Europe,46.23,2.21,44461,68.2,82.5,4.6
+Italy,ITA,Europe,41.87,12.57,38373,58.8,82.9,5.4
+Canada,CAN,Americas,56.13,-106.35,53372,40.1,81.7,14.2
+Mexico,MEX,Americas,23.63,-102.55,13926,128.5,74.8,3.6
+Argentina,ARG,Americas,-38.42,-63.62,13731,46.7,76.1,4.1
+South Africa,ZAF,Africa,-30.56,22.94,6253,60.4,61.5,6.7
+Egypt,EGY,Africa,26.82,30.80,3513,112.7,70.2,2.4
+Nigeria,NGA,Africa,9.08,8.68,1621,223.8,53.6,0.6

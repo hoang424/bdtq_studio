@@ -52,6 +52,7 @@ from .datasets import (
     resolve_data_source,
 )
 from .diagnostics import run_data_audit
+from .geo_helper import COUNTRY_GEO, render_bubble_map, render_choropleth, resolve_iso3_series
 from .recommender import check_chart_guardrails, recommend_charts
 
 OKABE_ITO = [
@@ -540,8 +541,9 @@ def _build_node_code(
             lines.append("plt.tight_layout()")
             lines.append("plt.show()")
 
-    elif node_type == "amount_chart":
-        ctype = params.get("chart_type", "bar_v")
+    elif node_type in ("amount_chart", "composition_chart"):
+        default_ctype = "pie" if node_type == "composition_chart" else "bar_v"
+        ctype = params.get("chart_type", default_ctype)
         cat_col = context["cat_col"]
         subcat_col = context.get("subcat_col", "")
         facet_col = context.get("facet_col", "")
@@ -552,8 +554,9 @@ def _build_node_code(
         xlabel = str(params.get("xlabel") or "")
         ylabel = str(params.get("ylabel") or "")
         show_legend = bool(params.get("show_legend", True))
-        title = params.get("title") or f"Tổng số & Tỷ lệ: {cat_col}"
-        md = f"### Biểu đồ tổng số & tỷ lệ: `{ctype}` ({cat_col})"
+        group_name = "Tỷ trọng & Thành phần" if node_type == "composition_chart" else "So sánh"
+        title = params.get("title") or f"{group_name}: {cat_col}"
+        md = f"### Biểu đồ {group_name}: `{ctype}` ({cat_col})"
 
         if ctype == "parallel_sets":
             imports.add("px")
@@ -561,6 +564,56 @@ def _build_node_code(
             lines.append(f"fig = px.parallel_categories({in_var}, dimensions={dims}, title={repr(title)})")
             lines.append("fig.update_layout(height=480)")
             lines.append("fig.show()")
+        elif ctype == "nested_pies" and subcat_col:
+            imports.update({"plt", "pd"})
+            needs_okabe = True
+            if val_col and agg_func != "count":
+                lines.append(f"agg2 = {in_var}.groupby(['{cat_col}', '{subcat_col}'])['{val_col}'].{agg_func}().reset_index(name='_v')")
+            else:
+                lines.append(f"agg2 = {in_var}.groupby(['{cat_col}', '{subcat_col}']).size().reset_index(name='_v')")
+            lines.append("agg2 = agg2[agg2['_v'] > 0]")
+            lines.append(f"outer = agg2.groupby('{cat_col}')['_v'].sum().sort_values(ascending=False).head(5)")
+            lines.append(f"agg2 = agg2[agg2['{cat_col}'].isin(outer.index)].copy()")
+            lines.append(f"agg2['_ord'] = agg2['{cat_col}'].map({{k: i for i, k in enumerate(outer.index)}})")
+            lines.append("agg2 = agg2.sort_values(['_ord', '_v'], ascending=[True, False])")
+            lines.append("fig, ax = plt.subplots(figsize=(6.8, 5.4))")
+            lines.append("inner_colors = OKABE_ITO[:len(outer)]")
+            lines.append("cmap_map = {k: inner_colors[i] for i, k in enumerate(outer.index)}")
+            lines.append(f"outer_colors = [plt.matplotlib.colors.to_rgba(cmap_map[k], 0.72) for k in agg2['{cat_col}']]")
+            lines.append("ax.pie(outer.values, radius=0.66, labels=outer.index, autopct='%.1f%%', pctdistance=0.52, colors=inner_colors, wedgeprops=dict(width=0.28, edgecolor='white'))")
+            lines.append(f"ax.pie(agg2['_v'].values, radius=1.0, labels=agg2['{subcat_col}'].astype(str), colors=outer_colors, wedgeprops=dict(width=0.30, edgecolor='white'), textprops={{'fontsize': 8}})")
+            lines.append(f"ax.set_title({repr(title)}, fontweight='bold')")
+            lines.append("plt.tight_layout()")
+            lines.append("plt.show()")
+        elif ctype == "marimekko" and subcat_col:
+            imports.update({"plt", "sbn", "np"})
+            needs_okabe = True
+            if val_col and agg_func != "count":
+                lines.append(f"ct = {in_var}.pivot_table(index='{cat_col}', columns='{subcat_col}', values='{val_col}', aggfunc='{agg_func}', fill_value=0)")
+            else:
+                lines.append(f"ct = pd.crosstab({in_var}['{cat_col}'].fillna('NA').astype(str), {in_var}['{subcat_col}'].fillna('NA').astype(str))")
+            lines.append("row_sums = ct.sum(axis=1)")
+            lines.append("ct = ct[row_sums > 0]")
+            lines.append("row_sums = ct.sum(axis=1)")
+            lines.append("widths = (row_sums / row_sums.sum() * 100.0).to_numpy()")
+            lines.append("x_lefts = np.concatenate([[0.0], np.cumsum(widths[:-1])])")
+            lines.append("pct = ct.div(row_sums, axis=0) * 100.0")
+            lines.append("fig, ax = plt.subplots(figsize=(8.6, 4.9))")
+            lines.append("bottom = np.zeros(len(ct))")
+            lines.append("for j, col in enumerate(pct.columns):")
+            lines.append("    h = pct[col].to_numpy()")
+            lines.append("    ax.bar(x_lefts, h, width=widths, bottom=bottom, align='edge', edgecolor='white', linewidth=1.5, color=OKABE_ITO[j % len(OKABE_ITO)], label=str(col))")
+            lines.append("    bottom += h")
+            lines.append("ax.set_xticks(x_lefts + widths / 2.0)")
+            lines.append("ax.set_xticklabels([f'{c}\\n({w:.1f}%)' for c, w in zip(ct.index, widths)])")
+            lines.append("ax.set_xlim(0, 100); ax.set_ylim(0, 100)")
+            lines.append(f"ax.set_ylabel({repr(ylabel or 'Tỷ lệ thành phần (%)')})")
+            lines.append(f"ax.set_title({repr(title)}, fontweight='bold')")
+            if show_legend:
+                lines.append(f"ax.legend(title={repr(subcat_col)}, frameon=False, bbox_to_anchor=(1.02, 1), loc='upper left')")
+            lines.append("sbn.despine()")
+            lines.append("plt.tight_layout()")
+            lines.append("plt.show()")
         elif ctype == "treemap":
             imports.add("px")
             path_cols = [c for c in [cat_col, subcat_col] if c]
@@ -736,6 +789,69 @@ def _build_node_code(
             lines.append(f"ax.set_title({repr(title)}, fontweight='bold', pad=18)")
             lines.append("plt.tight_layout()")
             lines.append("plt.show()")
+        elif ctype == "spiral":
+            imports.update({"plt", "np"})
+            y0 = y_cols[0]
+            lines.append(f"plot_df = {in_var}.sort_values('{x_col}') if '{x_col}' in {in_var}.columns else {in_var}")
+            lines.append(f"vals = pd.to_numeric(plot_df['{y0}'], errors='coerce').dropna().to_numpy(dtype=float)")
+            lines.append("turns = max(2, min(6, max(2, len(vals) // 14)))")
+            lines.append("theta = np.linspace(0, 2 * np.pi * turns, len(vals), endpoint=False)")
+            lines.append("r_base = 1.2 + theta / (2 * np.pi)")
+            lines.append("vmin, vmax = float(vals.min()), float(vals.max())")
+            lines.append("heights = 0.25 + 0.65 * (vals - vmin) / max(vmax - vmin, 1e-9)")
+            lines.append("fig, ax = plt.subplots(figsize=(6.8, 6.4), subplot_kw=dict(polar=True))")
+            lines.append("ax.plot(theta, r_base, color='#cbd5e1', linewidth=0.9)")
+            lines.append("bars = ax.bar(theta, heights, width=(2 * np.pi * turns / len(vals)) * 0.82, bottom=r_base, alpha=0.88)")
+            lines.append("cmap = plt.get_cmap('viridis')")
+            lines.append("for b, v in zip(bars, vals):")
+            lines.append("    b.set_facecolor(cmap((v - vmin) / max(vmax - vmin, 1e-9)))")
+            if show_legend:
+                lines.append(f"fig.colorbar(plt.cm.ScalarMappable(norm=plt.Normalize(vmin, vmax), cmap=cmap), ax=ax, shrink=0.75, pad=0.08, label={repr(y0)})")
+            lines.append("ax.set_yticklabels([])")
+            lines.append(f"ax.set_title({repr(title)}, fontweight='bold', pad=16)")
+            lines.append("plt.tight_layout()")
+            lines.append("plt.show()")
+        elif ctype == "slopegraph":
+            imports.update({"plt", "sbn"})
+            needs_okabe = True
+            slope_mode = context.get("slope_mode", "two_vars")
+            y0 = y_cols[0]
+            lines.append("fig, ax = plt.subplots(figsize=(7.6, 5.0))")
+            if slope_mode == "time_endpoints" and x_col and group_col:
+                t0 = context.get("t0")
+                t1 = context.get("t1")
+                lines.append(f"sub = {in_var}[{in_var}['{x_col}'].isin([{repr(t0)}, {repr(t1)}])].dropna(subset=['{group_col}', '{y0}'])")
+                lines.append(f"pv = sub.groupby(['{group_col}', '{x_col}'])['{y0}'].mean().unstack().dropna().head(7)")
+                lines.append(f"left_vals, right_vals = pv[{repr(t0)}], pv[{repr(t1)}]")
+                lines.append(f"lbls = pv.index.astype(str).tolist()")
+                lines.append(f"left_lbl, right_lbl = {repr(f'{x_col}: {t0}')}, {repr(f'{x_col}: {t1}')}")
+            elif len(y_cols) >= 2:
+                y1 = y_cols[1]
+                if group_col:
+                    lines.append(f"pv = {in_var}.groupby('{group_col}')[['{y0}', '{y1}']].mean().dropna().head(7)")
+                    lines.append("lbls = pv.index.astype(str).tolist()")
+                else:
+                    lines.append(f"pv = {in_var}[['{y0}', '{y1}']].dropna().head(7)")
+                    lines.append("lbls = pv.index.astype(str).tolist()")
+                lines.append(f"left_vals, right_vals = pv['{y0}'], pv['{y1}']")
+                lines.append(f"left_lbl, right_lbl = {repr(y0)}, {repr(y1)}")
+            else:
+                lines.append(f"s = {in_var}['{y0}'].dropna()")
+                lines.append("mid = max(1, len(s) // 2)")
+                lines.append("left_vals, right_vals = [float(s.iloc[:mid].mean())], [float(s.iloc[mid:].mean())]")
+                lines.append(f"lbls = [{repr(y0)}]")
+                lines.append("left_lbl, right_lbl = 'Nửa đầu', 'Nửa sau'")
+            lines.append("for i, (lbl, v0, v1) in enumerate(zip(lbls, left_vals, right_vals)):")
+            lines.append("    c = OKABE_ITO[i % len(OKABE_ITO)]")
+            lines.append("    ax.plot([0, 1], [v0, v1], marker='o', linewidth=2.2, color=c)")
+            lines.append("    ax.text(-0.04, v0, f'{lbl}: {v0:.2g}', ha='right', va='center', fontsize=9, color=c, fontweight='bold')")
+            lines.append("    ax.text(1.04, v1, f'{v1:.2g} ({lbl})', ha='left', va='center', fontsize=9, color=c, fontweight='bold')")
+            lines.append("ax.set_xlim(-0.42, 1.42)")
+            lines.append("ax.set_xticks([0, 1]); ax.set_xticklabels([left_lbl, right_lbl], fontweight='bold')")
+            lines.append(f"ax.set_title({repr(title)}, fontweight='bold')")
+            lines.append("sbn.despine(ax=ax, bottom=True, left=True)")
+            lines.append("plt.tight_layout()")
+            lines.append("plt.show()")
         else:
             imports.update({"plt", "sbn"})
             needs_okabe = True
@@ -790,6 +906,18 @@ def _build_node_code(
             lines.append(f"ax.set_title({repr(title)}, fontweight='bold')")
             _append_axis_labels_code(lines, xlabel, ylabel, show_legend)
             lines.append("plt.tight_layout()")
+            lines.append("plt.show()")
+        elif ctype == "scatter_matrix":
+            imports.update({"plt", "sbn"})
+            needs_okabe = bool(hue_col)
+            cols_use = corr_cols[:5]
+            need_cols = cols_use + ([hue_col] if hue_col and hue_col not in cols_use else [])
+            lines.append(f"pair_df = {in_var}[{need_cols}].dropna().copy()")
+            if hue_col:
+                lines.append(f"g = sbn.pairplot(pair_df, vars={cols_use}, hue='{hue_col}', palette=OKABE_ITO[:max(1, pair_df['{hue_col}'].nunique())], diag_kind='hist', plot_kws={{'alpha': {alpha}, 's': 24}}, height=2.0)")
+            else:
+                lines.append(f"g = sbn.pairplot(pair_df, vars={cols_use}, diag_kind='hist', plot_kws={{'alpha': {alpha}, 's': 24}}, height=2.0)")
+            lines.append(f"g.figure.suptitle({repr(title)}, y=1.02, fontweight='bold')")
             lines.append("plt.show()")
         elif ctype == "parallel_coords":
             imports.update({"plt", "sbn"})
@@ -850,6 +978,50 @@ def _build_node_code(
             lines.append("sbn.despine()")
             lines.append("plt.tight_layout()")
             lines.append("plt.show()")
+
+    elif node_type == "geo_chart":
+        imports.add("px")
+        ctype = params.get("chart_type", "choropleth")
+        loc_col = context.get("location_col", "")
+        val_col = context.get("val_col", "")
+        size_col = context.get("size_col", "")
+        color_col = context.get("color_col", "")
+        lat_col = context.get("lat_col", "")
+        lon_col = context.get("lon_col", "")
+        agg_func = params.get("agg_func", "mean")
+        show_legend = bool(params.get("show_legend", True))
+        title = params.get("title") or f"Bản đồ không gian địa lý ({ctype})"
+        md = f"### Nhóm 6. Không gian địa lý (Geospatial): `{ctype}`"
+
+        iso_lookup = {k: v["iso"] for k, v in COUNTRY_GEO.items()}
+        if ctype == "bubble_map" and lat_col and lon_col:
+            size_arg = f", size='{size_col}'" if size_col else ""
+            color_arg = f", color='{color_col}'" if color_col else ""
+            hover_arg = f", hover_name='{loc_col}'" if loc_col else ""
+            lines.append(f"fig = px.scatter_geo({in_var}, lat='{lat_col}', lon='{lon_col}'{size_arg}{color_arg}{hover_arg}, title={repr(title)})")
+        else:
+            lines.append(f"geo_df = {in_var}.copy()")
+            lines.append(f"_ISO_MAP = {iso_lookup!r}")
+            lines.append(f"geo_df['_iso3'] = geo_df['{loc_col}'].astype(str).str.strip().str.lower().map(_ISO_MAP)")
+            lines.append("geo_df = geo_df.dropna(subset=['_iso3'])")
+            if ctype == "bubble_map":
+                if size_col and agg_func != "count":
+                    lines.append(f"geo_agg = geo_df.groupby('_iso3', as_index=False)['{size_col}'].{agg_func}()")
+                    s_col = size_col
+                else:
+                    lines.append("geo_agg = geo_df.groupby('_iso3', as_index=False).size().rename(columns={'size': '_count'})")
+                    s_col = "_count"
+                lines.append(f"fig = px.scatter_geo(geo_agg, locations='_iso3', locationmode='ISO-3', size='{s_col}', title={repr(title)})")
+            else:
+                if val_col and agg_func != "count":
+                    lines.append(f"geo_agg = geo_df.groupby('_iso3', as_index=False)['{val_col}'].{agg_func}()")
+                    c_col = val_col
+                else:
+                    lines.append("geo_agg = geo_df.groupby('_iso3', as_index=False).size().rename(columns={'size': '_count'})")
+                    c_col = "_count"
+                lines.append(f"fig = px.choropleth(geo_agg, locations='_iso3', locationmode='ISO-3', color='{c_col}', color_continuous_scale='YlGnBu', title={repr(title)})")
+        lines.append(f"fig.update_layout(showlegend={show_legend}, height=480)")
+        lines.append("fig.show()")
 
     elif node_type == "feature_selection":
         method = params.get("method", "anova_f")
@@ -1784,15 +1956,16 @@ def _execute_single_node(
         code_ctx = {"x_col": x_col, "group_col": group_col, "ridge_col": ridge_col, "group_capped": group_capped, "bins_list": bins_list, "multi_cols": multi_cols}
         df_out, profile_out = df_in, profile_in
 
-    elif ntype == "amount_chart":
+    elif ntype in ("amount_chart", "composition_chart"):
         groups = get_columns_by_role_and_scale(profile_in)
-        ctype = params.get("chart_type", "bar_v")
+        default_ctype = "pie" if ntype == "composition_chart" else "bar_v"
+        ctype = params.get("chart_type", default_ctype)
         cat_col = params.get("cat_col") if params.get("cat_col") in df_in.columns else _pick_default_cat(groups, profile_in, 0)
         if not cat_col:
             cat_col = str(df_in.columns[0])
         subcat_col = params.get("subcat_col") if params.get("subcat_col") in df_in.columns and params.get("subcat_col") != cat_col else ""
         facet_col = params.get("facet_col") if params.get("facet_col") in df_in.columns and params.get("facet_col") not in (cat_col, subcat_col) else ""
-        if ctype in ("grouped_bar", "stacked_bar", "parallel_sets") and not subcat_col:
+        if ctype in ("grouped_bar", "stacked_bar", "parallel_sets", "nested_pies", "marimekko") and not subcat_col:
             others = [c for c in groups["categorical_all"] if c != cat_col]
             if others:
                 subcat_col = others[0]
@@ -1806,7 +1979,7 @@ def _execute_single_node(
         show_legend = bool(params.get("show_legend", True))
         title = params.get("title") or f"{cat_col} ({ctype})"
 
-        warnings.extend(check_chart_guardrails("amount_chart", {**params, "cat_col": cat_col, "subcat_col": subcat_col}, df_in, profile_in))
+        warnings.extend(check_chart_guardrails(ntype, {**params, "cat_col": cat_col, "subcat_col": subcat_col}, df_in, profile_in))
 
         if ctype == "parallel_sets":
             extra = [c for c in (params.get("extra_cat_cols") or []) if c in df_in.columns and c not in (cat_col, subcat_col)]
@@ -1816,8 +1989,108 @@ def _execute_single_node(
             fig = px.parallel_categories(df_in, dimensions=dims, title=title)
             fig.update_layout(height=460, margin=dict(l=20, r=20, t=45, b=20))
             ui = {"kind": "chart", "render_mode": "plotly", "plotly_json": json.loads(fig.to_json())}
-            subtitle = f"Parallel Sets: {' → '.join(dims[:3])}"
+            subtitle = f"Parallel sets: {' → '.join(dims[:3])}"
             code_ctx = {"cat_col": cat_col, "subcat_col": subcat_col, "val_col": val_col, "resolved_dims": dims}
+        elif ctype == "nested_pies":
+            if not subcat_col:
+                warnings.append("Nested pies cần 2 biến phân loại; đang hiển thị Donut 1 biến.")
+                agg_s = df_in[cat_col].fillna("NA").astype(str).value_counts().head(5)
+                fig, ax = plt.subplots(figsize=(6.4, 5.2))
+                ax.pie(agg_s.values, labels=agg_s.index, autopct="%.1f%%", colors=OKABE_ITO[: len(agg_s)], wedgeprops=dict(width=0.42, edgecolor="white"))
+                ax.set_title(title, fontweight="bold")
+                plt.tight_layout()
+                ui = {"kind": "chart", "render_mode": "image", "image_base64": _fig_to_base64(fig)}
+                subtitle = f"Nested pies (1 biến): {cat_col}"
+                code_ctx = {"cat_col": cat_col, "subcat_col": "", "val_col": val_col}
+            else:
+                work_df = df_in.copy()
+                work_df[cat_col] = work_df[cat_col].fillna("NA").astype(str)
+                work_df[subcat_col] = work_df[subcat_col].fillna("NA").astype(str)
+                if val_col and agg_func != "count":
+                    agg2 = getattr(work_df.groupby([cat_col, subcat_col])[val_col], agg_func)().reset_index(name="_v")
+                else:
+                    agg2 = work_df.groupby([cat_col, subcat_col]).size().reset_index(name="_v")
+                agg2 = agg2[agg2["_v"] > 0]
+                if agg2.empty:
+                    raise ValueError("Nested pies yêu cầu các giá trị tổng hợp > 0.")
+                outer = agg2.groupby(cat_col)["_v"].sum().sort_values(ascending=False)
+                if limit_colors and len(outer) > 5:
+                    outer = outer.iloc[:5]
+                agg2 = agg2[agg2[cat_col].isin(outer.index)].copy()
+                agg2["_ord"] = agg2[cat_col].map({k: i for i, k in enumerate(outer.index)})
+                agg2 = agg2.sort_values(["_ord", "_v"], ascending=[True, False])
+
+                inner_colors = OKABE_ITO[: len(outer)]
+                color_map = {k: inner_colors[i] for i, k in enumerate(outer.index)}
+                sub_idx: dict[str, int] = {}
+                outer_colors = []
+                for k in agg2[cat_col]:
+                    idx_s = sub_idx.get(k, 0)
+                    sub_idx[k] = idx_s + 1
+                    alpha_tint = max(0.38, 0.85 - idx_s * 0.14)
+                    outer_colors.append(plt.matplotlib.colors.to_rgba(color_map[k], alpha_tint))
+
+                fig, ax = plt.subplots(figsize=(6.8, 5.4))
+                ax.pie(outer.values, radius=0.66, labels=outer.index, autopct="%.1f%%", pctdistance=0.52, colors=inner_colors, wedgeprops=dict(width=0.28, edgecolor="white"))
+                ax.pie(agg2["_v"].values, radius=1.0, labels=agg2[subcat_col].astype(str), colors=outer_colors, wedgeprops=dict(width=0.30, edgecolor="white"), textprops={"fontsize": 8})
+                ax.set_title(title, fontweight="bold")
+                plt.tight_layout()
+                ui = {"kind": "chart", "render_mode": "image", "image_base64": _fig_to_base64(fig)}
+                subtitle = f"Nested pies: {cat_col} → {subcat_col}"
+                code_ctx = {"cat_col": cat_col, "subcat_col": subcat_col, "val_col": val_col}
+        elif ctype == "marimekko":
+            if not subcat_col:
+                warnings.append("Marimekko chart cần 2 biến phân loại; đang hiển thị Bar chart 1 biến.")
+                agg_s = df_in[cat_col].fillna("NA").astype(str).value_counts().head(5)
+                fig, ax = plt.subplots(figsize=(7.6, 4.6))
+                bars = ax.bar(agg_s.index, agg_s.values, color=OKABE_ITO[0])
+                ax.bar_label(bars, padding=3, fontsize=9)
+                ax.set_title(title, fontweight="bold")
+                _apply_ch3_style(ax, "y")
+                plt.tight_layout()
+                ui = {"kind": "chart", "render_mode": "image", "image_base64": _fig_to_base64(fig)}
+                subtitle = f"Marimekko (1 biến): {cat_col}"
+                code_ctx = {"cat_col": cat_col, "subcat_col": "", "val_col": val_col}
+            else:
+                work_df = df_in.copy()
+                work_df[cat_col] = work_df[cat_col].fillna("NA").astype(str)
+                work_df[subcat_col] = work_df[subcat_col].fillna("NA").astype(str)
+                if limit_colors and work_df[cat_col].nunique() > 5:
+                    work_df[cat_col], _ = _limit_top_categories(work_df[cat_col], 5)
+                if limit_colors and work_df[subcat_col].nunique() > 5:
+                    work_df[subcat_col], _ = _limit_top_categories(work_df[subcat_col], 5)
+                if val_col and agg_func != "count":
+                    ct = work_df.pivot_table(index=cat_col, columns=subcat_col, values=val_col, aggfunc=agg_func, fill_value=0).clip(lower=0)
+                else:
+                    ct = pd.crosstab(work_df[cat_col], work_df[subcat_col])
+                row_sums = ct.sum(axis=1)
+                ct = ct[row_sums > 0]
+                row_sums = ct.sum(axis=1)
+                if ct.empty or float(row_sums.sum()) <= 0:
+                    raise ValueError("Marimekko chart cần giá trị > 0 để chia chiều rộng cột.")
+                widths = (row_sums / float(row_sums.sum()) * 100.0).to_numpy()
+                x_lefts = np.concatenate([[0.0], np.cumsum(widths[:-1])])
+                pct = ct.div(row_sums, axis=0) * 100.0
+
+                fig, ax = plt.subplots(figsize=(8.6, 4.9))
+                bottom = np.zeros(len(ct))
+                for j, col in enumerate(pct.columns):
+                    h = pct[col].to_numpy()
+                    ax.bar(x_lefts, h, width=widths, bottom=bottom, align="edge", edgecolor="white", linewidth=1.5, color=OKABE_ITO[j % len(OKABE_ITO)], label=str(col))
+                    bottom += h
+                ax.set_xticks(x_lefts + widths / 2.0)
+                ax.set_xticklabels([f"{c}\n({w:.1f}%)" for c, w in zip(ct.index, widths)], fontsize=9)
+                ax.set_xlim(0, 100)
+                ax.set_ylim(0, 100)
+                ax.set_title(title, fontweight="bold")
+                _apply_labels_and_legend(ax, xlabel, ylabel or "Tỷ lệ thành phần (%)", False)
+                if show_legend:
+                    ax.legend(title=subcat_col, frameon=False, bbox_to_anchor=(1.02, 1), loc="upper left")
+                _apply_ch3_style(ax, "y")
+                plt.tight_layout()
+                ui = {"kind": "chart", "render_mode": "image", "image_base64": _fig_to_base64(fig)}
+                subtitle = f"Marimekko: {cat_col} × {subcat_col}"
+                code_ctx = {"cat_col": cat_col, "subcat_col": subcat_col, "val_col": val_col}
         elif ctype == "treemap":
             path_cols = [c for c in [cat_col, subcat_col] if c]
             tdf = df_in.dropna(subset=path_cols).copy()
@@ -1979,6 +2252,7 @@ def _execute_single_node(
 
         warnings.extend(check_chart_guardrails("trend_chart", {**params, "x_col": x_col}, df_in, profile_in))
 
+        slope_ctx: dict[str, Any] = {}
         if ctype == "radar_plotly":
             if len(y_cols) < 3:
                 warnings.append("Radar Chart hoạt động tốt nhất khi có từ 3 biến định lượng trở lên.")
@@ -2021,6 +2295,84 @@ def _execute_single_node(
             ax.set_title(title, fontweight="bold", pad=16)
             plt.tight_layout()
             ui = {"kind": "chart", "render_mode": "image", "image_base64": _fig_to_base64(fig)}
+        elif ctype == "spiral":
+            plot_df = df_in.sort_values(x_col) if x_col else df_in
+            y0 = y_cols[0]
+            vals = pd.to_numeric(plot_df[y0], errors="coerce").dropna().to_numpy(dtype=float)
+            if len(vals) < 4:
+                raise ValueError("Spiral plot cần ít nhất 4 điểm dữ liệu định lượng.")
+            turns = max(2, min(6, max(2, len(vals) // 14)))
+            theta = np.linspace(0, 2 * np.pi * turns, len(vals), endpoint=False)
+            r_base = 1.2 + theta / (2 * np.pi)
+            vmin, vmax = float(vals.min()), float(vals.max())
+            heights = 0.25 + 0.65 * (vals - vmin) / max(vmax - vmin, 1e-9)
+            fig, ax = plt.subplots(figsize=(6.8, 6.2), subplot_kw=dict(polar=True))
+            ax.plot(theta, r_base, color="#cbd5e1", linewidth=0.9)
+            bars = ax.bar(theta, heights, width=(2 * np.pi * turns / len(vals)) * 0.82, bottom=r_base, alpha=0.88)
+            cmap = plt.get_cmap("viridis")
+            for b, v in zip(bars, vals):
+                b.set_facecolor(cmap((v - vmin) / max(vmax - vmin, 1e-9)))
+            if show_legend:
+                fig.colorbar(plt.cm.ScalarMappable(norm=plt.Normalize(vmin, vmax), cmap=cmap), ax=ax, shrink=0.75, pad=0.08, label=y0)
+            ax.set_yticklabels([])
+            ax.set_title(title, fontweight="bold", pad=16)
+            plt.tight_layout()
+            ui = {"kind": "chart", "render_mode": "image", "image_base64": _fig_to_base64(fig)}
+        elif ctype == "slopegraph":
+            y0 = y_cols[0]
+            eff_group = group_col or (_pick_default_cat(groups, profile_in, 0) if x_col else "")
+            if x_col and eff_group and df_in[x_col].nunique(dropna=True) >= 2:
+                s_sorted = df_in.dropna(subset=[x_col, eff_group, y0]).sort_values(x_col)
+                uniq_x = s_sorted[x_col].drop_duplicates().tolist()
+                if len(uniq_x) >= 2:
+                    t0, t1 = uniq_x[0], uniq_x[-1]
+                    sub = s_sorted[s_sorted[x_col].isin([t0, t1])]
+                    pv = sub.groupby([eff_group, x_col])[y0].mean().unstack().dropna().head(7)
+                    if not pv.empty:
+                        slope_ctx = {"slope_mode": "time_endpoints", "t0": t0.item() if hasattr(t0, "item") else t0, "t1": t1.item() if hasattr(t1, "item") else t1, "group_col": eff_group}
+                        group_col = eff_group
+                        left_vals = pv[t0].tolist()
+                        right_vals = pv[t1].tolist()
+                        lbls = pv.index.astype(str).tolist()
+                        left_lbl, right_lbl = f"{x_col}: {t0}", f"{x_col}: {t1}"
+                    else:
+                        slope_ctx = {"slope_mode": "two_vars"}
+                else:
+                    slope_ctx = {"slope_mode": "two_vars"}
+            if not slope_ctx:
+                if len(y_cols) >= 2:
+                    y1 = y_cols[1]
+                    if eff_group:
+                        pv = df_in.groupby(eff_group)[[y0, y1]].mean().dropna().head(7)
+                        group_col = eff_group
+                    else:
+                        pv = df_in[[y0, y1]].dropna().head(7)
+                    left_vals = pv[y0].tolist()
+                    right_vals = pv[y1].tolist()
+                    lbls = pv.index.astype(str).tolist()
+                    left_lbl, right_lbl = y0, y1
+                    slope_ctx = {"slope_mode": "two_vars"}
+                else:
+                    s = df_in[y0].dropna()
+                    mid = max(1, len(s) // 2)
+                    left_vals = [float(s.iloc[:mid].mean())]
+                    right_vals = [float(s.iloc[mid:].mean())]
+                    lbls = [y0]
+                    left_lbl, right_lbl = "Nửa đầu", "Nửa sau"
+                    slope_ctx = {"slope_mode": "half_split"}
+            fig, ax = plt.subplots(figsize=(7.6, 5.0))
+            for i, (lbl, v0, v1) in enumerate(zip(lbls, left_vals, right_vals)):
+                c = OKABE_ITO[i % len(OKABE_ITO)]
+                ax.plot([0, 1], [v0, v1], marker="o", linewidth=2.2, color=c)
+                ax.text(-0.04, v0, f"{lbl}: {v0:.2g}", ha="right", va="center", fontsize=9, color=c, fontweight="bold")
+                ax.text(1.04, v1, f"{v1:.2g} ({lbl})", ha="left", va="center", fontsize=9, color=c, fontweight="bold")
+            ax.set_xlim(-0.42, 1.42)
+            ax.set_xticks([0, 1])
+            ax.set_xticklabels([left_lbl, right_lbl], fontweight="bold")
+            ax.set_title(title, fontweight="bold", pad=12)
+            sbn.despine(ax=ax, bottom=True, left=True)
+            plt.tight_layout()
+            ui = {"kind": "chart", "render_mode": "image", "image_base64": _fig_to_base64(fig)}
         else:
             plot_df = df_in.sort_values(x_col) if x_col else df_in
             x_vals = plot_df[x_col] if x_col else plot_df.index
@@ -2046,7 +2398,7 @@ def _execute_single_node(
             ui = {"kind": "chart", "render_mode": "image", "image_base64": _fig_to_base64(fig)}
 
         subtitle = f"{ctype}: {', '.join(y_cols[:2])}"
-        code_ctx = {"x_col": x_col, "y_cols": y_cols, "group_col": group_col}
+        code_ctx = {"x_col": x_col, "y_cols": y_cols, "group_col": group_col, **slope_ctx}
         df_out, profile_out = df_in, profile_in
 
     elif ntype == "corr_chart":
@@ -2074,7 +2426,7 @@ def _execute_single_node(
         hue_capped = False
         if ctype == "heatmap":
             if len(corr_cols) < 2:
-                raise ValueError("Heatmap cần ít nhất 2 cột định lượng.")
+                raise ValueError("Correlogram cần ít nhất 2 cột định lượng.")
             method = params.get("corr_method", "pearson")
             corr_mat = df_in[corr_cols].corr(method=method)
             fig, ax = plt.subplots(figsize=(7.4, 5.8))
@@ -2083,7 +2435,24 @@ def _execute_single_node(
             _apply_labels_and_legend(ax, xlabel, ylabel, show_legend)
             plt.tight_layout()
             ui = {"kind": "chart", "render_mode": "image", "image_base64": _fig_to_base64(fig)}
-            subtitle = f"Heatmap ({method}, {len(corr_cols)} biến)"
+            subtitle = f"Correlogram ({method}, {len(corr_cols)} biến)"
+        elif ctype == "scatter_matrix":
+            if len(corr_cols) < 2:
+                raise ValueError("Scatterplot matrix cần ít nhất 2 biến định lượng.")
+            if len(corr_cols) > 5:
+                warnings.append("Scatterplot matrix giới hạn 5 biến đầu để giữ bố cục dễ đọc.")
+            cols_use = corr_cols[:5]
+            cols_need = cols_use + ([hue_col] if hue_col and hue_col not in cols_use else [])
+            pair_df = df_in[cols_need].dropna().copy()
+            if hue_col and limit_colors:
+                pair_df[hue_col], hue_capped = _limit_top_categories(pair_df[hue_col], 5)
+            elif hue_col:
+                pair_df[hue_col] = pair_df[hue_col].fillna("NA").astype(str)
+            pal = OKABE_ITO[: max(1, pair_df[hue_col].nunique())] if hue_col else None
+            g = sbn.pairplot(pair_df, vars=cols_use, hue=hue_col or None, palette=pal, diag_kind="hist", plot_kws={"alpha": alpha, "s": 24}, height=2.0)
+            g.figure.suptitle(title, y=1.02, fontweight="bold")
+            ui = {"kind": "chart", "render_mode": "image", "image_base64": _fig_to_base64(g.figure)}
+            subtitle = f"Scatterplot matrix ({len(cols_use)} biến)"
         elif ctype == "parallel_coords":
             if len(corr_cols) < 2:
                 raise ValueError("Parallel Coordinates cần ít nhất 2 cột định lượng.")
@@ -2171,6 +2540,54 @@ def _execute_single_node(
             "facet_col": facet_col,
             "corr_cols": corr_cols,
             "hue_capped": hue_capped,
+        }
+        df_out, profile_out = df_in, profile_in
+
+    elif ntype == "geo_chart":
+        groups = get_columns_by_role_and_scale(profile_in)
+        ctype = params.get("chart_type", "choropleth")
+        agg_func = params.get("agg_func", "mean")
+        show_legend = bool(params.get("show_legend", True))
+        all_cols = list(df_in.columns)
+        lat_col = params.get("lat_col") if params.get("lat_col") in all_cols else next((c for c in all_cols if c.lower() in ("lat", "latitude", "vi_do")), "")
+        lon_col = params.get("lon_col") if params.get("lon_col") in all_cols else next((c for c in all_cols if c.lower() in ("lon", "lng", "longitude", "kinh_do")), "")
+
+        loc_col = params.get("location_col") if params.get("location_col") in all_cols else ""
+        if not loc_col:
+            for c in all_cols:
+                if c.lower() in ("iso_alpha", "iso", "iso3", "country", "nation", "quoc_gia", "state", "region"):
+                    loc_col = c
+                    break
+            if not loc_col:
+                for c in groups["categorical_all"]:
+                    _, matched_cnt = resolve_iso3_series(df_in[c].head(20))
+                    if matched_cnt > 0:
+                        loc_col = c
+                        break
+            if not loc_col:
+                loc_col = _pick_default_cat(groups, profile_in, 0)
+
+        num_candidates = [c for c in (groups["numeric_features"] or groups["numeric_all"]) if c.lower() not in ("lat", "latitude", "vi_do", "lon", "lng", "longitude", "kinh_do", "year", "nam", "năm")]
+        val_col = params.get("val_col") if params.get("val_col") in all_cols and pd.api.types.is_numeric_dtype(df_in[params.get("val_col")]) else (num_candidates[0] if num_candidates else "")
+        size_col = params.get("size_col") if params.get("size_col") in all_cols and pd.api.types.is_numeric_dtype(df_in[params.get("size_col")]) else val_col
+        color_col = params.get("color_col") if params.get("color_col") in all_cols else ""
+        title = params.get("title") or (f"Bubble map: {size_col or loc_col}" if ctype == "bubble_map" else f"Choropleth: {val_col or loc_col}")
+
+        if ctype == "bubble_map":
+            fig, geo_meta = render_bubble_map(df_in, loc_col, size_col, color_col, lat_col, lon_col, agg_func, title, show_legend, OKABE_ITO)
+            subtitle = f"Bubble map: {size_col or loc_col}"
+        else:
+            fig, geo_meta = render_choropleth(df_in, loc_col, val_col, agg_func, title, show_legend)
+            subtitle = f"Choropleth: {val_col or loc_col}"
+
+        ui = {"kind": "chart", "render_mode": "image", "image_base64": _fig_to_base64(fig), "extra_note": geo_meta.get("note", "")}
+        code_ctx = {
+            "location_col": loc_col,
+            "val_col": val_col,
+            "size_col": size_col,
+            "color_col": color_col,
+            "lat_col": lat_col,
+            "lon_col": lon_col,
         }
         df_out, profile_out = df_in, profile_in
 
@@ -2769,6 +3186,8 @@ def execute_pipeline(
         "clean_missing": "df_clean",
         "outlier_handler": "df_outlier",
         "transform_scale": "df_scaled",
+        "composition_chart": "df_comp",
+        "geo_chart": "df_geo",
         "feature_selection": "df_selected",
         "dim_reduction": "df_reduced",
         "clustering_viz": "df_cluster",

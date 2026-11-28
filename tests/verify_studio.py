@@ -51,7 +51,7 @@ def main() -> None:
     r_samples = client.get("/api/samples")
     assert r_samples.status_code == 200
     samples = r_samples.json()["samples"]
-    assert len(samples) == 7 and all(s["exists"] for s in samples)
+    assert len(samples) == 8 and all(s["exists"] for s in samples)
 
     # 2. Verify Iris audit catches ghost Unnamed columns
     iris_resp = client.post(
@@ -352,6 +352,42 @@ def main() -> None:
     rfb_res = client.post("/api/execute", json=rfb_graph).json()["nodes"]
     assert rfb_res["rfb"]["status"] == "ok" and any("Ridgeline" in w for w in rfb_res["rfb"]["warnings"])
     _exec_notebook_cells(client.post("/api/export-ipynb", json=rfb_graph).json()["notebook"])
+
+    # 12. Verify Nhóm 1–6 Complete Taxonomy: Composition (Nested pies, Marimekko), Trend (Spiral, Slopegraph), Relationship (Scatterplot matrix), Geospatial (Bubble map, Choropleth)
+    tax_graph = {
+        "nodes": [
+            {"id": "src", "type": "data_source", "params": {"source_type": "sample", "sample_id": "titanic"}},
+            {"id": "npie", "type": "composition_chart", "params": {"chart_type": "nested_pies", "cat_col": "pclass", "subcat_col": "survived"}},
+            {"id": "meko", "type": "composition_chart", "params": {"chart_type": "marimekko", "cat_col": "pclass", "subcat_col": "sex"}},
+            {"id": "smat", "type": "corr_chart", "params": {"chart_type": "scatter_matrix", "corr_cols": ["age", "fare", "sibsp"], "hue_col": "survived"}},
+            {"id": "pop", "type": "data_source", "params": {"source_type": "sample", "sample_id": "population"}},
+            {"id": "spr", "type": "trend_chart", "params": {"chart_type": "spiral", "x_col": "year", "y_cols": ["life_expectancy"]}},
+            {"id": "slp", "type": "trend_chart", "params": {"chart_type": "slopegraph", "x_col": "year", "group_col": "country", "y_cols": ["life_expectancy"]}},
+            {"id": "wg", "type": "data_source", "params": {"source_type": "sample", "sample_id": "world_geo"}},
+            {"id": "choro", "type": "geo_chart", "params": {"chart_type": "choropleth", "location_col": "country", "val_col": "gdp_per_capita", "agg_func": "mean"}},
+            {"id": "bmap", "type": "geo_chart", "params": {"chart_type": "bubble_map", "location_col": "country", "size_col": "population_m", "color_col": "life_expectancy", "lat_col": "lat", "lon_col": "lon"}},
+            {"id": "pop_choro", "type": "geo_chart", "params": {"chart_type": "choropleth", "location_col": "country", "val_col": "income", "agg_func": "mean"}},
+        ],
+        "edges": [
+            {"id": "e1", "source": "src", "target": "npie"},
+            {"id": "e2", "source": "src", "target": "meko"},
+            {"id": "e3", "source": "src", "target": "smat"},
+            {"id": "e4", "source": "pop", "target": "spr"},
+            {"id": "e5", "source": "pop", "target": "slp"},
+            {"id": "e6", "source": "pop", "target": "pop_choro"},
+            {"id": "e7", "source": "wg", "target": "choro"},
+            {"id": "e8", "source": "wg", "target": "bmap"},
+        ],
+    }
+    tax_res = client.post("/api/execute", json=tax_graph).json()["nodes"]
+    for nid in ("npie", "meko", "smat", "spr", "slp", "choro", "bmap", "pop_choro"):
+        assert tax_res[nid]["status"] == "ok", f"Taxonomy node {nid} failed: {tax_res[nid]}"
+        assert tax_res[nid]["ui"]["image_base64"], f"Missing image for {nid}"
+    assert "Scatterplot matrix" in tax_res["smat"]["subtitle"]
+    assert "Marimekko" in tax_res["meko"]["subtitle"]
+    assert "Choropleth" in tax_res["choro"]["subtitle"]
+    assert "Bubble map" in tax_res["bmap"]["subtitle"]
+    _exec_notebook_cells(client.post("/api/export-ipynb", json=tax_graph).json()["notebook"])
 
     print("ALL CHECKS PASSED")
 

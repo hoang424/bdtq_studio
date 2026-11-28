@@ -1,6 +1,6 @@
-import { WIDGET_GROUPS, WIDGET_META_MAP } from './widgets_meta.js';
-import { NodeCanvas } from './canvas.js';
-import { InspectorPanel } from './inspector.js';
+import { WIDGET_GROUPS, WIDGET_META_MAP } from './widgets_meta.js?v=6';
+import { NodeCanvas } from './canvas.js?v=6';
+import { InspectorPanel } from './inspector.js?v=6';
 
 function uid(prefix = 'n') {
   return `${prefix}_${Math.random().toString(36).slice(2, 8)}`;
@@ -39,7 +39,7 @@ const PRESETS = {
   exam_insurance: {
     nodes: [
       { id: 'n_src', type: 'data_source', x: 50, y: 160, params: { source_type: 'sample', sample_id: 'insurance', sep_mode: 'tab', has_header: true, col_names: '', target_col: 'smoker', scale_overrides: {} } },
-      { id: 'n_pie', type: 'amount_chart', x: 330, y: 80, params: { chart_type: 'pie', cat_col: 'sex', val_col: 'charges', agg_func: 'sum', stat_mode: 'pct_total', title: 'Tỷ lệ % chi trả bảo hiểm theo giới tính' } },
+      { id: 'n_pie', type: 'composition_chart', x: 330, y: 80, params: { chart_type: 'pie', cat_col: 'sex', val_col: 'charges', agg_func: 'sum', stat_mode: 'pct_total', title: 'Tỷ lệ % chi trả bảo hiểm theo giới tính' } },
       { id: 'n_rel', type: 'corr_chart', x: 330, y: 240, params: { chart_type: 'scatter', x_col: 'age', y_col: 'charges', hue_col: 'smoker', alpha: 0.78, title: 'Phân phối chi trả bảo hiểm theo độ tuổi', xlabel: 'Tuổi', ylabel: 'Chi trả (charges)' } },
     ],
     edges: [
@@ -145,6 +145,18 @@ const PRESETS = {
       { id: 'e3', source: 'n_clean', target: 'n_hac' },
     ],
     selectedId: 'n_km',
+  },
+  geospatial_ch2: {
+    nodes: [
+      { id: 'n_src', type: 'data_source', x: 50, y: 165, params: { source_type: 'sample', sample_id: 'world_geo', sep_mode: 'comma', has_header: true, target_col: 'region', scale_overrides: {} } },
+      { id: 'n_choro', type: 'geo_chart', x: 340, y: 75, params: { chart_type: 'choropleth', location_col: 'country', val_col: 'gdp_per_capita', agg_func: 'mean', title: 'GDP bình quân đầu người theo quốc gia (Choropleth)', show_legend: true } },
+      { id: 'n_bmap', type: 'geo_chart', x: 340, y: 245, params: { chart_type: 'bubble_map', location_col: 'country', size_col: 'population_m', color_col: 'life_expectancy', lat_col: 'lat', lon_col: 'lon', agg_func: 'mean', title: 'Dân số (kích thước) & Tuổi thọ (màu) trên bản đồ (Bubble map)', show_legend: true } },
+    ],
+    edges: [
+      { id: 'e1', source: 'n_src', target: 'n_choro' },
+      { id: 'e2', source: 'n_src', target: 'n_bmap' },
+    ],
+    selectedId: 'n_choro',
   },
 };
 
