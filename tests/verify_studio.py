@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -10,25 +11,30 @@ import matplotlib.pyplot as plt
 import plotly.graph_objects as go
 
 STUDIO_ROOT = Path(__file__).resolve().parents[1]
+SAMPLE_DATA_DIR = STUDIO_ROOT / "sample_data"
 if str(STUDIO_ROOT) not in sys.path:
     sys.path.insert(0, str(STUDIO_ROOT))
 
 from backend.main import app
 
 
-def _exec_notebook_cells(nb: dict) -> None:
+def _exec_notebook_cells(nb: dict, work_dir: Path = SAMPLE_DATA_DIR) -> None:
     ns: dict = {}
+    orig_cwd = Path.cwd()
     orig_plt_show = plt.show
     orig_go_show = go.Figure.show
     plt.show = lambda *args, **kwargs: None
     go.Figure.show = lambda self, *args, **kwargs: None
     try:
+        os.chdir(work_dir)
         for idx, cell in enumerate(nb["cells"]):
             if cell["cell_type"] != "code":
                 continue
             code = "".join(cell["source"])
+            assert str(STUDIO_ROOT) not in code, f"Absolute path leaked in cell {idx}: {code}"
             exec(compile(code, f"<nb_cell_{idx}>", "exec"), ns)
     finally:
+        os.chdir(orig_cwd)
         plt.show = orig_plt_show
         go.Figure.show = orig_go_show
         plt.close("all")
@@ -45,7 +51,7 @@ def main() -> None:
     r_samples = client.get("/api/samples")
     assert r_samples.status_code == 200
     samples = r_samples.json()["samples"]
-    assert len(samples) == 4 and all(s["exists"] for s in samples)
+    assert len(samples) == 7 and all(s["exists"] for s in samples)
 
     # 2. Verify Iris audit catches ghost Unnamed columns
     iris_resp = client.post(
@@ -179,7 +185,7 @@ def main() -> None:
     cl_nb = client.post("/api/export-ipynb", json={**cl_graph, "include_outputs": True}).json()["notebook"]
     _exec_notebook_cells(cl_nb)
 
-    # 6. Verify Upload endpoint
+    # 6. Verify Upload endpoint (.csv and .txt)
     csv_bytes = io.BytesIO(b"cat,val1,val2\nA,10,20\nB,15,30\nA,12,24\nC,19,38\n")
     up = client.post("/api/upload", files={"file": ("test_upload.csv", csv_bytes, "text/csv")})
     assert up.status_code == 200
@@ -192,8 +198,119 @@ def main() -> None:
         },
     ).json()["nodes"]
     assert up_res["u"]["status"] == "ok" and up_res["u"]["ui"]["profile"]["n_rows"] == 4
-    # Cleanup test upload
     (STUDIO_ROOT / "uploads" / up_name).unlink(missing_ok=True)
+
+    # 7. Verify Exam Features: Population.txt (filter_compute, multi_bins_hist, multi_boxplot)
+    pop_graph = {
+        "nodes": [
+            {"id": "src", "type": "data_source", "params": {"source_type": "sample", "sample_id": "population"}},
+            {"id": "flt", "type": "filter_compute", "params": {"filter_col": "year", "filter_op": "<=", "filter_val": "2026", "source_col": "income", "math_op": "mul", "math_const": 0.514, "new_col_name": "income_scaled", "calc_mode": "travel_time_km", "speed_col": "life_expectancy", "speed_unit": "knot", "distance_km": 9300}},
+            {"id": "mbins", "type": "dist_chart", "params": {"chart_type": "multi_bins_hist", "x_col": "life_expectancy", "bins_list": "5, 10, 20", "title": "Tuổi thọ 3 mức bins", "xlabel": "Tuổi thọ", "ylabel": "Tần số"}},
+            {"id": "mbox", "type": "dist_chart", "params": {"chart_type": "multi_boxplot", "x_col": "income", "multi_cols": ["population", "income", "life_expectancy"], "title": "Quét Boxplot"}},
+        ],
+        "edges": [
+            {"id": "e1", "source": "src", "target": "flt"},
+            {"id": "e2", "source": "flt", "target": "mbins"},
+            {"id": "e3", "source": "src", "target": "mbox"},
+        ],
+    }
+    pop_res = client.post("/api/execute", json=pop_graph).json()["nodes"]
+    for nid in ("src", "flt", "mbins", "mbox"):
+        assert pop_res[nid]["status"] == "ok", f"Pop node {nid} failed: {pop_res[nid]}"
+    assert pop_res["flt"]["ui"]["quick_calc"]["days"] > 0
+    assert "outlier" in pop_res["mbox"]["ui"]["extra_note"].lower()
+    pop_nb = client.post("/api/export-ipynb", json={**pop_graph, "include_outputs": True}).json()["notebook"]
+    _exec_notebook_cells(pop_nb)
+
+    # 8. Verify Exam Features: Insurance.txt + Titanic 3-var Facet + Parallel Coords (Pandas 3.0 fix)
+    ins_graph = {
+        "nodes": [
+            {"id": "src", "type": "data_source", "params": {"source_type": "sample", "sample_id": "insurance"}},
+            {"id": "pie", "type": "amount_chart", "params": {"chart_type": "pie", "cat_col": "sex", "val_col": "charges", "agg_func": "sum", "stat_mode": "pct_total", "title": "Tỷ lệ chi trả"}},
+        ],
+        "edges": [{"id": "e1", "source": "src", "target": "pie"}],
+    }
+    ins_res = client.post("/api/execute", json=ins_graph).json()["nodes"]
+    assert ins_res["pie"]["status"] == "ok"
+    _exec_notebook_cells(client.post("/api/export-ipynb", json=ins_graph).json()["notebook"])
+
+    t3_graph = {
+        "nodes": [
+            {"id": "src", "type": "data_source", "params": {"source_type": "sample", "sample_id": "titanic"}},
+            {"id": "bin", "type": "transform_scale", "params": {"bin_col": "age", "bin_method": "quantile", "n_bins": 3, "scale_method": "none"}},
+            {"id": "facet", "type": "amount_chart", "params": {"chart_type": "stacked_bar", "cat_col": "age_bin", "subcat_col": "alive", "facet_col": "sex", "stat_mode": "pct_group", "title": "Tỷ lệ sống sót 3 biến"}},
+            {"id": "pc", "type": "corr_chart", "params": {"chart_type": "parallel_coords", "corr_cols": ["age", "fare"], "hue_col": "survived"}},
+        ],
+        "edges": [
+            {"id": "e1", "source": "src", "target": "bin"},
+            {"id": "e2", "source": "bin", "target": "facet"},
+            {"id": "e3", "source": "src", "target": "pc"},
+        ],
+    }
+    t3_res = client.post("/api/execute", json=t3_graph).json()["nodes"]
+    for nid in ("src", "bin", "facet", "pc"):
+        assert t3_res[nid]["status"] == "ok", f"Titanic3 node {nid} failed: {t3_res[nid]}"
+    _exec_notebook_cells(client.post("/api/export-ipynb", json=t3_graph).json()["notebook"])
+
+    # 9. Verify Dem_xe.txt (no header) + desc_stats + 3-Sigma + contradiction detection
+    dx_graph = {
+        "nodes": [
+            {"id": "src", "type": "data_source", "params": {"source_type": "sample", "sample_id": "dem_xe"}},
+            {"id": "ds", "type": "desc_stats", "params": {"columns": ["so_xe"]}},
+            {"id": "sig", "type": "outlier_handler", "params": {"columns": ["so_xe"], "method": "detect_3sigma", "sigma_k": 3.0}},
+            {"id": "rem", "type": "outlier_handler", "params": {"columns": ["so_xe"], "method": "remove_3sigma", "sigma_k": 3.0}},
+        ],
+        "edges": [
+            {"id": "e1", "source": "src", "target": "ds"},
+            {"id": "e2", "source": "src", "target": "sig"},
+            {"id": "e3", "source": "sig", "target": "rem"},
+        ],
+    }
+    dx_res = client.post("/api/execute", json=dx_graph).json()["nodes"]
+    for nid in ("src", "ds", "sig", "rem"):
+        assert dx_res[nid]["status"] == "ok", f"Dem_xe node {nid} failed: {dx_res[nid]}"
+    assert dx_res["sig"]["ui"]["outlier_details"][0]["count"] >= 2
+    assert dx_res["rem"]["ui"]["after_rows"] < dx_res["rem"]["ui"]["before_rows"]
+    _exec_notebook_cells(client.post("/api/export-ipynb", json=dx_graph).json()["notebook"])
+
+    # Contradiction test for desc_stats (Mean < Median yet Skewness > 0)
+    contra_txt = io.BytesIO(b"val\n0\n9\n10\n10\n10\n10\n10\n10\n10\n10\n10\n10\n10\n10\n10\n10\n25\n")
+    up_c = client.post("/api/upload", files={"file": ("contra_test.txt", contra_txt, "text/plain")})
+    assert up_c.status_code == 200
+    c_name = up_c.json()["upload_filename"]
+    c_res = client.post(
+        "/api/execute",
+        json={
+            "nodes": [
+                {"id": "u", "type": "data_source", "params": {"source_type": "upload", "upload_filename": c_name}},
+                {"id": "d", "type": "desc_stats", "params": {"columns": ["val"]}},
+            ],
+            "edges": [{"id": "e1", "source": "u", "target": "d"}],
+        },
+    ).json()["nodes"]
+    (STUDIO_ROOT / "uploads" / c_name).unlink(missing_ok=True)
+    assert c_res["d"]["status"] == "ok" and len(c_res["d"]["ui"]["skew_analyses"]) == 1
+
+    # 10. Verify PCA Scree + t-SNE + Classifier Eval (KNN + X_new)
+    ch5_graph = {
+        "nodes": [
+            {"id": "src", "type": "data_source", "params": {"source_type": "sample", "sample_id": "iris", "auto_strip_empty": True}},
+            {"id": "scree", "type": "dim_reduction", "params": {"algorithm": "pca_scree", "variance_threshold": 0.95, "color_col": "species"}},
+            {"id": "tsne", "type": "dim_reduction", "params": {"algorithm": "tsne", "n_components": 2, "perplexity": 20, "color_col": "species"}},
+            {"id": "knn", "type": "classifier_eval", "params": {"model_type": "knn", "target_col": "species", "k_neighbors": 5, "new_sample": "6.4, 3.2, 5.3, 2.3"}},
+        ],
+        "edges": [
+            {"id": "e1", "source": "src", "target": "scree"},
+            {"id": "e2", "source": "src", "target": "tsne"},
+            {"id": "e3", "source": "src", "target": "knn"},
+        ],
+    }
+    ch5_res = client.post("/api/execute", json=ch5_graph).json()["nodes"]
+    for nid in ("src", "scree", "tsne", "knn"):
+        assert ch5_res[nid]["status"] == "ok", f"Ch5 node {nid} failed: {ch5_res[nid]}"
+    assert ch5_res["scree"]["ui"]["k_opt"] == 2
+    assert ch5_res["knn"]["ui"]["predicted_label"] is not None
+    _exec_notebook_cells(client.post("/api/export-ipynb", json=ch5_graph).json()["notebook"])
 
     print("ALL CHECKS PASSED")
 

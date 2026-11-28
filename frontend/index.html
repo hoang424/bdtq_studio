@@ -21,10 +21,19 @@
       <div class="preset-group">
         <label for="preset-select">Mẫu nhanh:</label>
         <select id="preset-select">
-          <option value="titanic_audit">1. Khám phá &amp; Bắt bệnh Titanic (Ch1–Ch4.1)</option>
-          <option value="iris_visual">2. Trực quan Iris chuẩn thiết kế (Ch2–Ch3)</option>
-          <option value="highdim_12f">3. Giảm chiều 12f: PCA, UMAP &amp; LDA (Ch5)</option>
-          <option value="clustering_ch4">4. Gom cụm k-Means, HAC &amp; Silhouette (Ch4.2)</option>
+          <optgroup label="Mẫu giải đề thầy NAT">
+            <option value="exam_population">Đề KTGK 1: Population.txt (Lọc năm, Multi-Bins, Multi-Box)</option>
+            <option value="exam_insurance">Đề KTGK 2: Insurance.txt (Tỷ lệ % &amp; Phân phối)</option>
+            <option value="exam_titanic_ktgk">Đề KTGK 3: Titanic (Sống sót &amp; Tỷ lệ % 3 biến)</option>
+            <option value="exam_bt1_3sigma">Đề BT1: Dem_xe.txt (3-Sigma &amp; Độ lệch Skewness)</option>
+            <option value="exam_pca_eval">Đề Ch5: PCA chọn k + Giảm chiều + Phân lớp KNN</option>
+          </optgroup>
+          <optgroup label="Mẫu theo chương giáo trình">
+            <option value="titanic_audit">1. Khám phá &amp; Bắt bệnh Titanic (Ch1–Ch4.1)</option>
+            <option value="iris_visual">2. Trực quan Iris chuẩn thiết kế (Ch2–Ch3)</option>
+            <option value="highdim_12f">3. Giảm chiều 12f: PCA, UMAP &amp; LDA (Ch5)</option>
+            <option value="clustering_ch4">4. Gom cụm k-Means, HAC &amp; Silhouette (Ch4.2)</option>
+          </optgroup>
         </select>
         <button id="btn-load-preset" class="btn btn-ghost" title="Nạp sơ đồ mẫu">Nạp mẫu</button>
       </div>

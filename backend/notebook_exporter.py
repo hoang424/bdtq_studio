@@ -14,15 +14,23 @@ IMPORT_LINES = {
     "px": "import plotly.express as px",
     "go": "import plotly.graph_objects as go",
     "stats": "from scipy import stats",
+    "hierarchy": "from scipy.cluster import hierarchy",
     "StandardScaler": "from sklearn.preprocessing import StandardScaler",
     "MinMaxScaler": "from sklearn.preprocessing import MinMaxScaler",
-    "PCA": "from sklearn.decomposition import PCA",
-    "TruncatedSVD": "from sklearn.decomposition import TruncatedSVD",
-    "LinearDiscriminantAnalysis": "from sklearn.discriminant_analysis import LinearDiscriminantAnalysis",
+    "LabelEncoder": "from sklearn.preprocessing import LabelEncoder",
+    "train_test_split": "from sklearn.model_selection import train_test_split",
+    "SelectKBest": "from sklearn.feature_selection import SelectKBest, RFE, f_classif, f_regression, chi2, mutual_info_classif, mutual_info_regression",
     "KMeans": "from sklearn.cluster import KMeans",
     "AgglomerativeClustering": "from sklearn.cluster import AgglomerativeClustering",
     "silhouette": "from sklearn.metrics import silhouette_samples, silhouette_score",
-    "hierarchy": "from scipy.cluster import hierarchy",
+    "cls_metrics": "from sklearn.metrics import accuracy_score, classification_report, ConfusionMatrixDisplay",
+    "LogisticRegression": "from sklearn.linear_model import LogisticRegression",
+    "KNeighborsClassifier": "from sklearn.neighbors import KNeighborsClassifier",
+    "RandomForest": "from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor",
+    "PCA": "from sklearn.decomposition import PCA",
+    "TruncatedSVD": "from sklearn.decomposition import TruncatedSVD",
+    "LinearDiscriminantAnalysis": "from sklearn.discriminant_analysis import LinearDiscriminantAnalysis",
+    "TSNE": "from sklearn.manifold import TSNE",
     "umap": "import umap",
 }
 
@@ -37,12 +45,20 @@ IMPORT_ORDER = [
     "hierarchy",
     "StandardScaler",
     "MinMaxScaler",
-    "PCA",
-    "TruncatedSVD",
-    "LinearDiscriminantAnalysis",
+    "LabelEncoder",
+    "train_test_split",
+    "SelectKBest",
     "KMeans",
     "AgglomerativeClustering",
     "silhouette",
+    "cls_metrics",
+    "LogisticRegression",
+    "KNeighborsClassifier",
+    "RandomForest",
+    "PCA",
+    "TruncatedSVD",
+    "LinearDiscriminantAnalysis",
+    "TSNE",
     "umap",
 ]
 
@@ -118,6 +134,25 @@ def _build_cell_outputs(node_res: dict[str, Any]) -> list[dict[str, Any]]:
                 ],
             }
         )
+    elif ui.get("kind") == "filter_compute_result":
+        qc = ui.get("quick_calc") or {}
+        msg = f"Kích thước sau lọc/tính: {tuple(ui.get('after_shape', []))}\n"
+        if qc.get("summary"):
+            msg += f"{qc['summary']}\n"
+        outputs.append({"output_type": "stream", "name": "stdout", "text": [msg]})
+    elif ui.get("kind") == "desc_stats_result":
+        analyses = ui.get("skew_analyses") or []
+        lines = [
+            f"{a['col']}: Mean={a['mean']}, Median={a['median']}, Skew={a['skew']} -> {a['skew_conclusion']}\n"
+            for a in analyses[:5]
+        ]
+        if lines:
+            outputs.append({"output_type": "stream", "name": "stdout", "text": lines})
+    elif ui.get("kind") == "classifier_eval_result":
+        msg = f"Accuracy: {ui.get('accuracy')}\n"
+        if ui.get("predicted_label") is not None:
+            msg += f"Dự đoán mẫu mới: {ui['predicted_label']}\n"
+        outputs.append({"output_type": "stream", "name": "stdout", "text": [msg]})
     return outputs
 
 

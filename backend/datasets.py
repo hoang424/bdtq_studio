@@ -41,8 +41,44 @@ SAMPLE_DATASETS: dict[str, dict[str, Any]] = {
         "name": "Classification_12f_C.csv",
         "path": SAMPLE_DATA_DIR / "Classification_12f_C.csv",
         "default_target": "Class",
+        "default_sep": "comma",
+        "default_has_header": True,
+        "default_col_names": "",
         "description": "Dữ liệu không gian 12 chiều & 6 lớp (1000 dòng) — chuẩn thực hành Giảm chiều PCA, SVD, UMAP, LDA.",
         "chapter_hint": "Ch5",
+    },
+    "population": {
+        "id": "population",
+        "name": "Population.txt",
+        "path": SAMPLE_DATA_DIR / "Population.txt",
+        "default_target": "country",
+        "default_sep": "tab",
+        "default_has_header": True,
+        "default_col_names": "",
+        "description": "Số liệu dân số, thu nhập, tuổi thọ 1950–2100 (.txt phân cách Tab) — chuẩn đề KTGK Câu 1.",
+        "chapter_hint": "Đề KTGK Câu 1",
+    },
+    "insurance": {
+        "id": "insurance",
+        "name": "Insurance.txt",
+        "path": SAMPLE_DATA_DIR / "Insurance.txt",
+        "default_target": "smoker",
+        "default_sep": "tab",
+        "default_has_header": True,
+        "default_col_names": "",
+        "description": "Dữ liệu chi trả bảo hiểm theo tuổi, giới tính, BMI, vùng (.txt) — chuẩn đề KTGK Câu 2.",
+        "chapter_hint": "Đề KTGK Câu 2",
+    },
+    "dem_xe": {
+        "id": "dem_xe",
+        "name": "Dem_xe.txt",
+        "path": SAMPLE_DATA_DIR / "Dem_xe.txt",
+        "default_target": "",
+        "default_sep": "whitespace",
+        "default_has_header": False,
+        "default_col_names": "so_xe",
+        "description": "100 mẫu lưu lượng xe qua giao lộ mỗi 20 phút (file .txt không Header) — chuẩn đề BT1 (3-Sigma & Độ lệch).",
+        "chapter_hint": "Đề BT1",
     },
 }
 
@@ -67,11 +103,18 @@ def list_sample_datasets() -> list[dict[str, Any]]:
                 "name": item["name"],
                 "exists": p.exists(),
                 "default_target": item["default_target"],
+                "default_sep": item.get("default_sep", "auto"),
+                "default_has_header": item.get("default_has_header", True),
+                "default_col_names": item.get("default_col_names", ""),
                 "description": item["description"],
                 "chapter_hint": item["chapter_hint"],
             }
         )
     return items
+
+
+def get_sample_meta(sample_id: str) -> dict[str, Any]:
+    return SAMPLE_DATASETS.get(sample_id, SAMPLE_DATASETS["titanic"])
 
 
 def sanitize_filename(filename: str) -> str:
@@ -99,14 +142,62 @@ def resolve_data_source(params: dict[str, Any]) -> tuple[Path, str, str | None]:
     return path, meta["name"], meta.get("default_target")
 
 
-def read_tabular_file(path: Path, auto_strip_empty: bool = False) -> pd.DataFrame:
+def _detect_text_sep(path: Path, sep_mode: str) -> str:
+    if sep_mode == "comma":
+        return ","
+    if sep_mode == "tab":
+        return "\t"
+    if sep_mode == "semicolon":
+        return ";"
+    if sep_mode == "whitespace":
+        return r"\s+"
+
     suffix = path.suffix.lower()
+    if suffix == ".tsv":
+        return "\t"
+    if suffix == ".csv":
+        return ","
+
+    # Auto-detect for .txt or unknown delimited text
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                s = line.strip("\r\n")
+                if not s.strip():
+                    continue
+                if "\t" in s:
+                    return "\t"
+                if ";" in s:
+                    return ";"
+                if "," in s:
+                    return ","
+                return r"\s+"
+    except Exception:
+        pass
+    return r"\s+"
+
+
+def read_tabular_file(
+    path: Path,
+    auto_strip_empty: bool = False,
+    sep_mode: str = "auto",
+    has_header: bool = True,
+    col_names: str = "",
+) -> pd.DataFrame:
+    suffix = path.suffix.lower()
+    header_arg = 0 if has_header else None
     if suffix in (".xlsx", ".xls"):
-        df = pd.read_excel(path)
-    elif suffix == ".tsv":
-        df = pd.read_csv(path, sep="\t")
+        df = pd.read_excel(path, header=header_arg)
     else:
-        df = pd.read_csv(path)
+        sep = _detect_text_sep(path, sep_mode)
+        df = pd.read_csv(path, sep=sep, header=header_arg)
+
+    if not has_header:
+        parsed_names = [x.strip() for x in str(col_names or "").split(",") if x.strip()]
+        df.columns = [
+            parsed_names[i] if i < len(parsed_names) else f"col_{i}"
+            for i in range(df.shape[1])
+        ]
 
     if auto_strip_empty:
         empty_unnamed = [

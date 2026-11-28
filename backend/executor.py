@@ -4,6 +4,7 @@ import base64
 import hashlib
 import io
 import json
+from pathlib import Path
 from typing import Any
 
 import matplotlib
@@ -29,11 +30,23 @@ from sklearn.feature_selection import (
     mutual_info_classif,
     mutual_info_regression,
 )
-from sklearn.metrics import silhouette_samples, silhouette_score
+from sklearn.linear_model import LogisticRegression
+from sklearn.manifold import TSNE
+from sklearn.metrics import (
+    ConfusionMatrixDisplay,
+    accuracy_score,
+    classification_report,
+    silhouette_samples,
+    silhouette_score,
+)
+from sklearn.model_selection import train_test_split
+from sklearn.neighbors import KNeighborsClassifier
 from sklearn.preprocessing import MinMaxScaler, StandardScaler
 
 from .datasets import (
+    _detect_text_sep,
     get_columns_by_role_and_scale,
+    get_sample_meta,
     infer_column_profiles,
     read_tabular_file,
     resolve_data_source,
@@ -74,6 +87,44 @@ def _apply_ch3_style(ax: plt.Axes, grid_axis: str = "y") -> None:
     if grid_axis in ("x", "y", "both"):
         ax.grid(axis=grid_axis, linestyle="--", alpha=0.35, color="#cbd5e1")
         ax.set_axisbelow(True)
+
+
+def _apply_labels_and_legend(
+    ax: plt.Axes,
+    xlabel: str = "",
+    ylabel: str = "",
+    show_legend: bool = True,
+) -> None:
+    if xlabel:
+        ax.set_xlabel(xlabel)
+    if ylabel:
+        ax.set_ylabel(ylabel)
+    if not show_legend and ax.get_legend() is not None:
+        ax.get_legend().remove()
+
+
+def _append_axis_labels_code(
+    lines: list[str],
+    xlabel: str = "",
+    ylabel: str = "",
+    show_legend: bool = True,
+    ax_var: str = "ax",
+) -> None:
+    if xlabel:
+        lines.append(f"{ax_var}.set_xlabel({repr(xlabel)})")
+    if ylabel:
+        lines.append(f"{ax_var}.set_ylabel({repr(ylabel)})")
+    if not show_legend:
+        lines.append(f"if {ax_var}.get_legend() is not None: {ax_var}.get_legend().remove()")
+
+
+def _parse_bins_list(bins_str: str) -> list[int]:
+    out = []
+    for part in str(bins_str or "").split(","):
+        s = part.strip()
+        if s.isdigit():
+            out.append(max(2, min(100, int(s))))
+    return out[:6] if len(out) >= 2 else [5, 10, 20]
 
 
 def _limit_top_categories(s: pd.Series, max_colors: int = 5) -> tuple[pd.Series, bool]:
@@ -161,11 +212,35 @@ def _build_node_code(
 
     if node_type == "data_source":
         imports.update({"pd"})
-        path_str = context["source_path"]
-        loader = "read_excel" if str(path_str).lower().endswith((".xlsx", ".xls")) else "read_csv"
-        sep_arg = ", sep='\\t'" if str(path_str).lower().endswith(".tsv") else ""
+        rel_name = Path(context["source_path"]).name
+        sep_mode = context.get("sep_mode", "auto")
+        has_header = bool(context.get("has_header", True))
+        col_names = str(context.get("col_names", "") or "")
+        parsed_names = [x.strip() for x in col_names.split(",") if x.strip()]
+
         md = f"### 1. Nạp dữ liệu: `{context['source_name']}`"
-        lines.append(f"{out_var} = pd.{loader}(r'{path_str}'{sep_arg})")
+        is_excel = rel_name.lower().endswith((".xlsx", ".xls"))
+        hdr_arg = ", header=None" if not has_header else ""
+        if is_excel:
+            lines.append(f"{out_var} = pd.read_excel({repr(rel_name)}{hdr_arg})")
+        else:
+            sep_val = context.get("resolved_sep", ",")
+            sep_arg = ""
+            if sep_val == "\t":
+                sep_arg = ", sep='\\t'"
+            elif sep_val == ";":
+                sep_arg = ", sep=';'"
+            elif sep_val == r"\s+":
+                sep_arg = ", sep=r'\\s+'"
+            names_arg = f", names={parsed_names}" if (not has_header and parsed_names) else ""
+            lines.append(f"{out_var} = pd.read_csv({repr(rel_name)}{sep_arg}{hdr_arg}{names_arg})")
+
+        if not has_header and (is_excel or not parsed_names):
+            if parsed_names:
+                lines.append(f"{out_var}.columns = {parsed_names}[:{out_var}.shape[1]]")
+            else:
+                lines.append(f"{out_var}.columns = [f'col_{{i}}' for i in range({out_var}.shape[1])]")
+
         if params.get("auto_strip_empty"):
             lines.append(f"{out_var} = {out_var}.loc[:, ~({out_var}.columns.str.startswith('Unnamed:') & {out_var}.isna().all())]")
         lines.append(f"print('Kích thước:', {out_var}.shape)")
@@ -181,6 +256,50 @@ def _build_node_code(
         lines.append(f"}})")
         lines.append(f"print('Số dòng trùng lặp:', {in_var}.duplicated().sum())")
         lines.append("audit_df")
+
+    elif node_type == "filter_compute":
+        imports.update({"pd"})
+        md = "### Tiền xử lý: Lọc dòng & Tính cột mới"
+        lines.append(f"{out_var} = {in_var}.copy()")
+        f_col = context.get("filter_col", "")
+        f_op = params.get("filter_op", "none")
+        if f_col and f_op != "none":
+            v1 = context.get("filter_v1")
+            v2 = context.get("filter_v2")
+            if f_op == "between" and v1 is not None and v2 is not None:
+                lines.append(f"{out_var} = {out_var}[{out_var}[{repr(f_col)}].between({repr(v1)}, {repr(v2)})].reset_index(drop=True)")
+            elif v1 is not None:
+                lines.append(f"{out_var} = {out_var}[{out_var}[{repr(f_col)}] {f_op} {repr(v1)}].reset_index(drop=True)")
+        new_col = str(params.get("new_col_name") or "").strip()
+        src_col = context.get("source_col", "")
+        math_op = params.get("math_op", "none")
+        math_const = float(params.get("math_const", 1.0))
+        op_sym = {"mul": "*", "div": "/", "add": "+", "sub": "-"}.get(math_op)
+        if new_col and src_col and op_sym:
+            lines.append(f"{out_var}[{repr(new_col)}] = {out_var}[{repr(src_col)}] {op_sym} {math_const}")
+        if params.get("calc_mode") == "travel_time_km" and context.get("speed_col_eff"):
+            sc = context["speed_col_eff"]
+            unit = params.get("speed_unit", "knot")
+            dist = float(params.get("distance_km", 9300.0))
+            factor = 0.514 * 3.6 if unit == "knot" else (3.6 if unit == "m/s" else 1.0)
+            lines.append(f"v_kmh = {out_var}[{repr(sc)}].mean() * {factor}")
+            lines.append(f"total_hours = {dist} / v_kmh")
+            lines.append("print(f'Thời gian di chuyển: {int(total_hours // 24)} ngày {total_hours % 24:.2f} giờ (tổng {total_hours:.2f} giờ)')")
+        lines.append(f"print('Kích thước sau lọc/tính:', {out_var}.shape)")
+        lines.append(f"{out_var}.head()")
+
+    elif node_type == "desc_stats":
+        imports.update({"pd"})
+        cols = context.get("resolved_cols", [])
+        md = "### Thống kê mô tả & Phân tích độ lệch (Mean - Median - Skewness)"
+        lines.append(f"cols = {cols}")
+        lines.append(f"stats_tbl = {in_var}[cols].describe().T")
+        lines.append(f"stats_tbl['median'] = {in_var}[cols].median()")
+        lines.append(f"stats_tbl['skew'] = {in_var}[cols].skew()")
+        lines.append("for c in cols:")
+        lines.append(f"    m, med, sk = {in_var}[c].mean(), {in_var}[c].median(), {in_var}[c].skew()")
+        lines.append("    print(f'{c}: Mean={m:.3f}, Median={med:.3f}, Skewness={sk:.3f}')")
+        lines.append("stats_tbl.round(3)")
 
     elif node_type == "clean_missing":
         imports.update({"pd"})
@@ -222,17 +341,29 @@ def _build_node_code(
         cols = context.get("resolved_cols", [])
         method = params.get("method", "clip_iqr")
         factor = float(params.get("iqr_factor", 1.5))
-        md = f"### Tiền xử lý: Xử lý ngoại lai IQR ({'Cắt ngưỡng' if method == 'clip_iqr' else 'Loại bỏ'})"
+        sigma_k = float(params.get("sigma_k", 3.0))
+        is_sigma = method.endswith("3sigma")
+        is_detect = method.startswith("detect_")
+        rule_lbl = f"{sigma_k:g}-Sigma" if is_sigma else f"IQR×{factor:g}"
+        act_lbl = "Phát hiện" if is_detect else ("Cắt ngưỡng" if method.startswith("clip_") else "Loại bỏ")
+        md = f"### Tiền xử lý: {act_lbl} ngoại lai ({rule_lbl})"
         lines.append(f"{out_var} = {in_var}.copy()")
         if cols:
             lines.append(f"for col in {cols}:")
-            lines.append(f"    q1, q3 = {out_var}[col].quantile([0.25, 0.75])")
-            lines.append(f"    iqr = q3 - q1")
-            lines.append(f"    low, high = q1 - {factor} * iqr, q3 + {factor} * iqr")
-            if method == "clip_iqr":
+            if is_sigma:
+                lines.append(f"    mu, sd = {out_var}[col].mean(), {out_var}[col].std()")
+                lines.append(f"    low, high = mu - {sigma_k} * sd, mu + {sigma_k} * sd")
+            else:
+                lines.append(f"    q1, q3 = {out_var}[col].quantile([0.25, 0.75])")
+                lines.append(f"    iqr = q3 - q1")
+                lines.append(f"    low, high = q1 - {factor} * iqr, q3 + {factor} * iqr")
+            if is_detect:
+                lines.append(f"    outliers = {out_var}.loc[({out_var}[col] < low) | ({out_var}[col] > high), col]")
+                lines.append("    print(f'{col}: {len(outliers)} ngoại lai ngoài [{low:.3f}, {high:.3f}] ->', outliers.tolist()[:15])")
+            elif method.startswith("clip_"):
                 lines.append(f"    {out_var}[col] = {out_var}[col].clip(low, high)")
             else:
-                lines.append(f"    {out_var} = {out_var}[{out_var}[col].between(low, high) | {out_var}[col].isna()]")
+                lines.append(f"    {out_var} = {out_var}[{out_var}[col].between(low, high) | {out_var}[col].isna()].reset_index(drop=True)")
         lines.append(f"print('Kích thước sau xử lý ngoại lai:', {out_var}.shape)")
 
     elif node_type == "transform_scale":
@@ -271,10 +402,48 @@ def _build_node_code(
         x_col = context["x_col"]
         group_col = context.get("group_col", "")
         log_scale = bool(params.get("log_scale", False))
+        xlabel = str(params.get("xlabel") or "")
+        ylabel = str(params.get("ylabel") or "")
+        show_legend = bool(params.get("show_legend", True))
         title = params.get("title") or f"Phân phối của {x_col}"
         md = f"### Biểu đồ phân phối: `{ctype}` ({x_col})"
 
-        if ctype == "qq":
+        if ctype == "multi_bins_hist":
+            imports.update({"plt", "sbn"})
+            b_list = context.get("bins_list", [5, 10, 20])
+            lines.append(f"bins_list = {b_list}")
+            lines.append("fig, axes = plt.subplots(1, len(bins_list), figsize=(4.4 * len(bins_list), 4.2))")
+            lines.append("for ax, b in zip(axes, bins_list):")
+            lines.append(f"    sbn.histplot(data={in_var}, x='{x_col}', bins=b, kde=True, color='#0072B2', alpha=0.65, ax=ax)")
+            lines.append("    ax.set_title(f'Bins = {b}', fontweight='bold')")
+            _append_axis_labels_code(lines, xlabel, ylabel, True, "ax")
+            if xlabel:
+                idx_lbl = -2 if ylabel else -1
+                lines[idx_lbl] = "    " + lines[idx_lbl]
+            if ylabel:
+                lines[-1] = "    " + lines[-1]
+            lines.append("    sbn.despine(ax=ax)")
+            lines.append(f"fig.suptitle({repr(title)}, fontweight='bold', y=1.03)")
+            lines.append("plt.tight_layout()")
+            lines.append("plt.show()")
+        elif ctype == "multi_boxplot":
+            imports.update({"plt", "sbn"})
+            needs_okabe = True
+            mcols = context.get("multi_cols", [x_col])
+            lines.append(f"cols = {mcols}")
+            lines.append("fig, axes = plt.subplots(1, len(cols), figsize=(max(7.5, 2.7 * len(cols)), 4.4))")
+            lines.append("axes = [axes] if len(cols) == 1 else list(axes)")
+            lines.append("for i, (ax, c) in enumerate(zip(axes, cols)):")
+            lines.append(f"    sbn.boxplot(y={in_var}[c].dropna(), color=OKABE_ITO[i % len(OKABE_ITO)], ax=ax)")
+            lines.append("    ax.set_title(c, fontweight='bold')")
+            lines.append("    sbn.despine(ax=ax)")
+            lines.append(f"    q1, q3 = {in_var}[c].quantile([0.25, 0.75]); iqr = q3 - q1")
+            lines.append(f"    n_out = int((({in_var}[c] < q1 - 1.5 * iqr) | ({in_var}[c] > q3 + 1.5 * iqr)).sum())")
+            lines.append("    print(f'{c}: {n_out} outlier (IQR)')")
+            lines.append(f"fig.suptitle({repr(title)}, fontweight='bold', y=1.03)")
+            lines.append("plt.tight_layout()")
+            lines.append("plt.show()")
+        elif ctype == "qq":
             imports.update({"plt", "sbn", "stats"})
             lines.append(f"fig, ax = plt.subplots(figsize=(7, 4.5))")
             lines.append(f"vals = {in_var}['{x_col}'].dropna()")
@@ -283,6 +452,7 @@ def _build_node_code(
                 lines.append("vals = np.log1p(vals[vals >= 0])")
             lines.append(f"stats.probplot(vals, dist='norm', plot=ax)")
             lines.append(f"ax.set_title({repr(title)}, fontweight='bold')")
+            _append_axis_labels_code(lines, xlabel, ylabel, show_legend)
             lines.append("sbn.despine()")
             lines.append("plt.tight_layout()")
             lines.append("plt.show()")
@@ -329,6 +499,7 @@ def _build_node_code(
                 else:
                     lines.append("ax.set_xscale('log')")
             lines.append(f"ax.set_title({repr(title)}, fontweight='bold')")
+            _append_axis_labels_code(lines, xlabel, ylabel, show_legend)
             lines.append("ax.grid(axis='y', linestyle='--', alpha=0.35)")
             lines.append("sbn.despine()")
             lines.append("plt.tight_layout()")
@@ -338,9 +509,14 @@ def _build_node_code(
         ctype = params.get("chart_type", "bar_v")
         cat_col = context["cat_col"]
         subcat_col = context.get("subcat_col", "")
+        facet_col = context.get("facet_col", "")
         val_col = context.get("val_col", "")
         agg_func = params.get("agg_func", "count")
+        stat_mode = params.get("stat_mode", "raw")
         log_scale = bool(params.get("log_scale", False))
+        xlabel = str(params.get("xlabel") or "")
+        ylabel = str(params.get("ylabel") or "")
+        show_legend = bool(params.get("show_legend", True))
         title = params.get("title") or f"Tổng số & Tỷ lệ: {cat_col}"
         md = f"### Biểu đồ tổng số & tỷ lệ: `{ctype}` ({cat_col})"
 
@@ -361,17 +537,55 @@ def _build_node_code(
                 lines.append("treemap_df['_count'] = 1")
                 lines.append(f"fig = px.treemap(treemap_df, path={path_cols}, values='_count', title={repr(title)})")
             lines.append("fig.show()")
+        elif facet_col and ctype in ("bar_v", "bar_h", "grouped_bar", "stacked_bar"):
+            imports.update({"plt", "sbn"})
+            needs_okabe = True
+            f_vals = context.get("facet_vals", [])
+            lines.append(f"f_vals = {f_vals}")
+            lines.append("fig, axes = plt.subplots(1, len(f_vals), figsize=(4.3 * len(f_vals), 4.4))")
+            lines.append("axes = [axes] if len(f_vals) == 1 else list(axes)")
+            lines.append("for ax, fv in zip(axes, f_vals):")
+            lines.append(f"    sub = {in_var}[{in_var}['{facet_col}'].astype(str) == str(fv)]")
+            if subcat_col or ctype in ("grouped_bar", "stacked_bar"):
+                sc_eff = subcat_col or cat_col
+                lines.append(f"    ct = pd.crosstab(sub['{cat_col}'].fillna('NA'), sub['{sc_eff}'].fillna('NA'))")
+                if stat_mode == "pct_group":
+                    lines.append("    ct = ct.div(ct.sum(axis=1), axis=0) * 100")
+                elif stat_mode == "pct_total":
+                    lines.append("    ct = ct / ct.to_numpy().sum() * 100")
+                stacked = "True" if ctype == "stacked_bar" else "False"
+                kind = "barh" if ctype == "bar_h" else "bar"
+                lines.append(f"    ct.plot(kind='{kind}', stacked={stacked}, color=OKABE_ITO[:ct.shape[1]], ax=ax)")
+            else:
+                lines.append(f"    s_val = sub['{cat_col}'].fillna('NA').astype(str).value_counts()")
+                if stat_mode != "raw":
+                    lines.append("    s_val = s_val / s_val.sum() * 100")
+                lines.append("    ax.bar(s_val.index, s_val.values, color=OKABE_ITO[0])")
+            lines.append(f"    ax.set_title(f'{facet_col} = {{fv}}', fontweight='bold')")
+            lines.append("    sbn.despine(ax=ax)")
+            lines.append(f"fig.suptitle({repr(title)}, fontweight='bold', y=1.03)")
+            lines.append("plt.tight_layout()")
+            lines.append("plt.show()")
         else:
             imports.update({"plt", "sbn"})
             needs_okabe = True
+            default_val_lbl = "Tỷ lệ (%)" if stat_mode != "raw" else "Số lượng"
             if ctype in ("grouped_bar", "stacked_bar") and subcat_col:
                 lines.append(f"ct = pd.crosstab({in_var}['{cat_col}'].fillna('NA'), {in_var}['{subcat_col}'].fillna('NA'))")
-                if ct_capped := context.get("cat_capped"):
+                if context.get("cat_capped"):
                     lines.append("ct = ct.loc[ct.sum(axis=1).nlargest(5).index]")
+                if stat_mode == "pct_group":
+                    lines.append("ct = ct.div(ct.sum(axis=1), axis=0) * 100")
+                elif stat_mode == "pct_total":
+                    lines.append("ct = ct / ct.to_numpy().sum() * 100")
                 stacked = "True" if ctype == "stacked_bar" else "False"
                 lines.append(f"ax = ct.plot(kind='bar', stacked={stacked}, color=OKABE_ITO[:ct.shape[1]], figsize=(8.5, 4.8))")
                 lines.append(f"ax.set_title({repr(title)}, fontweight='bold')")
-                lines.append("ax.set_ylabel('Số lượng')")
+                lines.append(f"ax.set_ylabel({repr(ylabel or default_val_lbl)})")
+                if xlabel:
+                    lines.append(f"ax.set_xlabel({repr(xlabel)})")
+                if not show_legend:
+                    lines.append("if ax.get_legend() is not None: ax.get_legend().remove()")
                 lines.append("plt.xticks(rotation=25, ha='right')")
                 lines.append("ax.grid(axis='y', linestyle='--', alpha=0.35)")
                 lines.append("sbn.despine()")
@@ -385,7 +599,10 @@ def _build_node_code(
                 if context.get("cat_capped"):
                     lines.append("if len(agg_s) > 5:")
                     lines.append("    agg_s = pd.concat([agg_s.iloc[:4], pd.Series({'Khác': agg_s.iloc[4:].sum()})])")
+                if stat_mode != "raw" and ctype not in ("pie", "donut"):
+                    lines.append("agg_s = agg_s / agg_s.sum() * 100")
 
+                fmt_str = ", fmt='%.1f%%'" if stat_mode != "raw" else ""
                 if ctype in ("pie", "donut"):
                     lines.append("fig, ax = plt.subplots(figsize=(6.2, 5.2))")
                     wedge = ", wedgeprops=dict(width=0.45)" if ctype == "donut" else ""
@@ -400,6 +617,7 @@ def _build_node_code(
                     if log_scale:
                         lines.append("ax.set_xscale('log')")
                     lines.append(f"ax.set_title({repr(title)}, fontweight='bold')")
+                    _append_axis_labels_code(lines, xlabel or (default_val_lbl if stat_mode != "raw" else ""), ylabel, show_legend)
                     lines.append("ax.grid(axis='x', linestyle='--', alpha=0.35)")
                     lines.append("sbn.despine()")
                     lines.append("plt.tight_layout()")
@@ -407,10 +625,11 @@ def _build_node_code(
                 elif ctype == "bar_h":
                     lines.append("fig, ax = plt.subplots(figsize=(8, 4.8))")
                     lines.append("bars = ax.barh(agg_s.index[::-1], agg_s.values[::-1], color=OKABE_ITO[0])")
-                    lines.append("ax.bar_label(bars, padding=4, fontsize=9)")
+                    lines.append(f"ax.bar_label(bars{fmt_str}, padding=4, fontsize=9)")
                     if log_scale:
                         lines.append("ax.set_xscale('log')")
                     lines.append(f"ax.set_title({repr(title)}, fontweight='bold')")
+                    _append_axis_labels_code(lines, xlabel or (default_val_lbl if stat_mode != "raw" else ""), ylabel, show_legend)
                     lines.append("ax.grid(axis='x', linestyle='--', alpha=0.35)")
                     lines.append("sbn.despine()")
                     lines.append("plt.tight_layout()")
@@ -418,10 +637,11 @@ def _build_node_code(
                 else:
                     lines.append("fig, ax = plt.subplots(figsize=(8, 4.8))")
                     lines.append("bars = ax.bar(agg_s.index, agg_s.values, color=OKABE_ITO[0])")
-                    lines.append("ax.bar_label(bars, padding=3, fontsize=9)")
+                    lines.append(f"ax.bar_label(bars{fmt_str}, padding=3, fontsize=9)")
                     if log_scale:
                         lines.append("ax.set_yscale('log')")
                     lines.append(f"ax.set_title({repr(title)}, fontweight='bold')")
+                    _append_axis_labels_code(lines, xlabel, ylabel or (default_val_lbl if stat_mode != "raw" else ""), show_legend)
                     lines.append("plt.xticks(rotation=20, ha='right')")
                     lines.append("ax.grid(axis='y', linestyle='--', alpha=0.35)")
                     lines.append("sbn.despine()")
@@ -434,6 +654,9 @@ def _build_node_code(
         y_cols = context.get("y_cols", [])
         group_col = context.get("group_col", "")
         smooth_window = int(params.get("smooth_window", 0) or 0)
+        xlabel = str(params.get("xlabel") or "")
+        ylabel = str(params.get("ylabel") or "")
+        show_legend = bool(params.get("show_legend", True))
         title = params.get("title") or f"Biểu đồ xu thế ({ctype})"
         md = f"### Biểu đồ xu thế & Hệ cực: `{ctype}`"
 
@@ -447,7 +670,7 @@ def _build_node_code(
             else:
                 lines.append(f"means = {in_var}[{y_cols}].mean()")
                 lines.append(f"fig.add_trace(go.Scatterpolar(r=means.values, theta={y_cols}, fill='toself', name='Trung bình'))")
-            lines.append(f"fig.update_layout(title={repr(title)}, polar=dict(radialaxis=dict(visible=True)))")
+            lines.append(f"fig.update_layout(title={repr(title)}, showlegend={show_legend}, polar=dict(radialaxis=dict(visible=True)))")
             lines.append("fig.show()")
         elif ctype == "radar":
             imports.update({"plt", "np"})
@@ -462,7 +685,8 @@ def _build_node_code(
                 lines.append("    vals = row.tolist() + [row.iloc[0]]")
                 lines.append("    ax.plot(angles, vals, color=OKABE_ITO[idx], linewidth=2, label=str(name))")
                 lines.append("    ax.fill(angles, vals, color=OKABE_ITO[idx], alpha=0.15)")
-                lines.append("ax.legend(loc='upper right', bbox_to_anchor=(1.2, 1.1))")
+                if show_legend:
+                    lines.append("ax.legend(loc='upper right', bbox_to_anchor=(1.2, 1.1))")
             else:
                 lines.append(f"vals = {in_var}[cats].mean().tolist()")
                 lines.append("vals += vals[:1]")
@@ -492,8 +716,10 @@ def _build_node_code(
                 baseline = "wiggle" if ctype == "stream_wiggle" else "zero"
                 ys_expr = ", ".join([f"plot_df['{yc}'].fillna(0)" for yc in y_cols[:5]])
                 lines.append(f"ax.stackplot({x_expr}, {ys_expr}, labels={y_cols[:5]}, colors=OKABE_ITO[:{len(y_cols[:5])}], alpha=0.82, baseline='{baseline}')")
-            lines.append("ax.legend(frameon=False)")
+            if show_legend:
+                lines.append("ax.legend(frameon=False)")
             lines.append(f"ax.set_title({repr(title)}, fontweight='bold')")
+            _append_axis_labels_code(lines, xlabel or x_col, ylabel, show_legend)
             lines.append("ax.grid(axis='y', linestyle='--', alpha=0.35)")
             lines.append("sbn.despine()")
             lines.append("plt.tight_layout()")
@@ -510,6 +736,9 @@ def _build_node_code(
         alpha = float(params.get("alpha", 0.75))
         jitter = float(params.get("jitter", 0.0))
         reg_line = bool(params.get("reg_line", False))
+        xlabel = str(params.get("xlabel") or "")
+        ylabel = str(params.get("ylabel") or "")
+        show_legend = bool(params.get("show_legend", True))
         title = params.get("title") or f"Tương quan: {ctype}"
         md = f"### Biểu đồ tương quan & đa biến: `{ctype}`"
 
@@ -520,6 +749,7 @@ def _build_node_code(
             lines.append("fig, ax = plt.subplots(figsize=(7.5, 6))")
             lines.append("sbn.heatmap(corr_mat, annot=True, fmt='.2f', cmap='coolwarm', center=0, square=True, ax=ax)")
             lines.append(f"ax.set_title({repr(title)}, fontweight='bold')")
+            _append_axis_labels_code(lines, xlabel, ylabel, show_legend)
             lines.append("plt.tight_layout()")
             lines.append("plt.show()")
         elif ctype == "parallel_coords":
@@ -529,8 +759,9 @@ def _build_node_code(
             lines.append(f"pc_df = {in_var}[{corr_cols + ([pcol] if pcol not in corr_cols else [])}].dropna().copy()")
             lines.append(f"pc_df['{pcol}'] = pc_df['{pcol}'].astype(str)")
             lines.append("fig, ax = plt.subplots(figsize=(9, 4.8))")
-            lines.append(f"pd.plotting.parallel_coordinates(pc_df, class_column='{pcol}', color=OKABE_ITO, alpha=0.55, ax=ax)")
+            lines.append(f"pd.plotting.parallel_coordinates(pc_df, class_column='{pcol}', color=OKABE_ITO[:max(1, pc_df['{pcol}'].nunique())], alpha=0.55, ax=ax)")
             lines.append(f"ax.set_title({repr(title)}, fontweight='bold')")
+            _append_axis_labels_code(lines, xlabel, ylabel, show_legend)
             lines.append("sbn.despine()")
             lines.append("plt.tight_layout()")
             lines.append("plt.show()")
@@ -540,14 +771,16 @@ def _build_node_code(
             fcol = facet_col or hue_col
             lines.append(f"g = sbn.relplot(data={in_var}, x='{x_col}', y='{y_col}', col='{fcol}', col_wrap=3, height=3.4, alpha={alpha}, color=OKABE_ITO[0])")
             lines.append(f"g.figure.suptitle({repr(title)}, y=1.03, fontweight='bold')")
+            if xlabel or ylabel:
+                lines.append(f"g.set_axis_labels({repr(xlabel or x_col)}, {repr(ylabel or y_col)})")
             lines.append("plt.show()")
         elif ctype == "hexbin":
             imports.update({"plt", "sbn"})
             lines.append("fig, ax = plt.subplots(figsize=(7.5, 5.2))")
             lines.append(f"hb = ax.hexbin({in_var}['{x_col}'], {in_var}['{y_col}'], gridsize=25, cmap='Blues', mincnt=1)")
             lines.append("fig.colorbar(hb, ax=ax, label='Số lượng điểm')")
-            lines.append(f"ax.set_xlabel('{x_col}')")
-            lines.append(f"ax.set_ylabel('{y_col}')")
+            lines.append(f"ax.set_xlabel({repr(xlabel or x_col)})")
+            lines.append(f"ax.set_ylabel({repr(ylabel or y_col)})")
             lines.append(f"ax.set_title({repr(title)}, fontweight='bold')")
             lines.append("sbn.despine()")
             lines.append("plt.tight_layout()")
@@ -573,6 +806,7 @@ def _build_node_code(
             if reg_line and ctype == "scatter":
                 lines.append(f"sbn.regplot(data=plot_df, x='{x_col}', y='{y_col}', scatter=False, color='#1e293b', ax=ax)")
             lines.append(f"ax.set_title({repr(title)}, fontweight='bold')")
+            _append_axis_labels_code(lines, xlabel, ylabel, show_legend)
             lines.append("ax.grid(True, linestyle='--', alpha=0.3)")
             lines.append("sbn.despine()")
             lines.append("plt.tight_layout()")
@@ -606,14 +840,16 @@ def _build_node_code(
         auto_std = bool(params.get("auto_standardize", True))
         md = f"### Giảm chiều dữ liệu (Chương 5): `{algo.upper()}` ({n_comp}D)"
 
-        imports.update({"pd", "plt", "sbn"})
+        imports.update({"np", "pd", "plt", "sbn"})
         needs_okabe = True
-        if algo == "pca":
+        if algo in ("pca", "pca_scree"):
             imports.add("PCA")
         elif algo == "truncated_svd":
             imports.add("TruncatedSVD")
         elif algo == "umap":
             imports.add("umap")
+        elif algo == "tsne":
+            imports.add("TSNE")
         elif algo == "lda":
             imports.add("LinearDiscriminantAnalysis")
         if auto_std:
@@ -624,60 +860,91 @@ def _build_node_code(
         if auto_std:
             lines.append("X_in = StandardScaler().fit_transform(X_in)")
 
-        if algo == "pca":
-            lines.append(f"model = PCA(n_components={n_comp}, random_state=42)")
-            lines.append("coords = model.fit_transform(X_in)")
-            prefix = "PC"
-        elif algo == "truncated_svd":
-            lines.append(f"model = TruncatedSVD(n_components={n_comp}, random_state=42)")
-            lines.append("coords = model.fit_transform(X_in)")
-            prefix = "SVD"
-        elif algo == "umap":
-            nn = int(context.get("umap_neighbors", 15))
-            mdist = float(params.get("min_dist", 0.5))
-            metric = params.get("metric", "manhattan")
-            lines.append(f"model = umap.UMAP(n_neighbors={nn}, n_components={n_comp}, min_dist={mdist}, metric={repr(metric)}, random_state=42)")
-            lines.append("coords = model.fit_transform(X_in)")
-            prefix = "UMAP"
-        else:
-            lines.append(f"model = LinearDiscriminantAnalysis(n_components={n_comp})")
-            lines.append(f"coords = model.fit_transform(X_in, work_df['{color_col}'])")
-            prefix = "LD"
-
-        dim_names = [f"{prefix}{i+1}" for i in range(n_comp)]
-        lines.append(f"{out_var} = pd.DataFrame(coords, columns={dim_names}, index=work_df.index)")
-        if color_col:
-            lines.append(f"{out_var}['{color_col}'] = work_df['{color_col}'].astype(str).values")
-
-        hue_arg = f", hue='{color_col}', palette=OKABE_ITO[:{out_var}['{color_col}'].nunique()]" if color_col else ""
-        if n_comp == 1:
-            lines.append("fig, ax = plt.subplots(figsize=(7.5, 4.5))")
-            lines.append(f"sbn.kdeplot(data={out_var}, x='{dim_names[0]}'{hue_arg}, fill=True, alpha=0.4, ax=ax)")
-            lines.append(f"ax.set_title('Kết quả giảm chiều {algo.upper()} (1D)', fontweight='bold')")
+        if algo == "pca_scree":
+            thr = float(context.get("var_thresh", 0.95))
+            k_opt = int(context.get("k_opt", 2))
+            lines.append("pca_full = PCA(random_state=42).fit(X_in)")
+            lines.append("cum_var = np.cumsum(pca_full.explained_variance_ratio_) * 100")
+            lines.append("points = np.insert(cum_var, 0, 0.0)")
+            lines.append("x_k = np.arange(len(points))")
+            lines.append("fig, ax = plt.subplots(figsize=(7.6, 4.6))")
+            lines.append("ax.plot(x_k, points, marker='o', color=OKABE_ITO[0], linewidth=2)")
+            lines.append("for xi, yi in zip(x_k, points): ax.text(xi, yi + 1.8, f'{yi:.1f}%', ha='center', fontsize=8.5)")
+            lines.append(f"ax.axhline({thr * 100:.1f}, color='#dc2626', linestyle='--', label='Ngưỡng {thr * 100:.0f}%')")
+            lines.append(f"ax.axvline({k_opt}, color='#009E73', linestyle=':', label='Chọn k = {k_opt}')")
+            lines.append("ax.set_ylim(0, 112)")
+            lines.append("ax.set_xlabel('Số thành phần chính (k)')")
+            lines.append("ax.set_ylabel('Phương sai tích lũy (%)')")
+            lines.append("ax.set_title('Chọn số chiều k tối ưu cho PCA', fontweight='bold')")
+            lines.append("ax.legend(frameon=False)")
             lines.append("sbn.despine()")
             lines.append("plt.tight_layout()")
             lines.append("plt.show()")
-        elif n_comp == 3:
-            imports.add("px")
-            c_arg = f", color='{color_col}'" if color_col else ""
-            lines.append(f"fig = px.scatter_3d({out_var}, x='{dim_names[0]}', y='{dim_names[1]}', z='{dim_names[2]}'{c_arg}, title='Giảm chiều {algo.upper()} 3D')")
-            lines.append("fig.show()")
+            dim_names = [f"PC{i+1}" for i in range(k_opt)]
+            lines.append(f"coords = pca_full.transform(X_in)[:, :{k_opt}]")
+            lines.append(f"{out_var} = pd.DataFrame(coords, columns={dim_names}, index=work_df.index)")
+            if color_col:
+                lines.append(f"{out_var}['{color_col}'] = work_df['{color_col}'].astype(str).values")
         else:
             if algo == "pca":
-                lines.append("fig, axes = plt.subplots(1, 2, figsize=(12, 4.5))")
-                lines.append("axes[0].bar(range(1, len(model.explained_variance_ratio_)+1), model.explained_variance_ratio_ * 100, color=OKABE_ITO[0])")
-                lines.append("axes[0].set_title('Tỷ lệ phương sai giải thích (%)', fontweight='bold')")
-                lines.append("axes[0].set_xlabel('Thành phần chính')")
-                lines.append(f"sbn.scatterplot(data={out_var}, x='PC1', y='PC2'{hue_arg}, alpha=0.8, ax=axes[1])")
-                lines.append("axes[1].set_title('Không gian 2D PCA', fontweight='bold')")
-                lines.append("sbn.despine()")
+                lines.append(f"model = PCA(n_components={n_comp}, random_state=42)")
+                lines.append("coords = model.fit_transform(X_in)")
+                prefix = "PC"
+            elif algo == "truncated_svd":
+                lines.append(f"model = TruncatedSVD(n_components={n_comp}, random_state=42)")
+                lines.append("coords = model.fit_transform(X_in)")
+                prefix = "SVD"
+            elif algo == "umap":
+                nn = int(context.get("umap_neighbors", 15))
+                mdist = float(params.get("min_dist", 0.5))
+                metric = params.get("metric", "manhattan")
+                lines.append(f"model = umap.UMAP(n_neighbors={nn}, n_components={n_comp}, min_dist={mdist}, metric={repr(metric)}, random_state=42)")
+                lines.append("coords = model.fit_transform(X_in)")
+                prefix = "UMAP"
+            elif algo == "tsne":
+                perp = float(context.get("tsne_perplexity", 30))
+                lines.append(f"model = TSNE(n_components={n_comp}, perplexity={perp}, random_state=42)")
+                lines.append("coords = model.fit_transform(X_in)")
+                prefix = "tSNE"
             else:
-                lines.append("fig, ax = plt.subplots(figsize=(7, 5))")
-                lines.append(f"sbn.scatterplot(data={out_var}, x='{dim_names[0]}', y='{dim_names[1]}'{hue_arg}, alpha=0.8, ax=ax)")
-                lines.append(f"ax.set_title('Kết quả giảm chiều {algo.upper()} (2D)', fontweight='bold')")
+                lines.append(f"model = LinearDiscriminantAnalysis(n_components={n_comp})")
+                lines.append(f"coords = model.fit_transform(X_in, work_df['{color_col}'])")
+                prefix = "LD"
+
+            dim_names = [f"{prefix}{i+1}" for i in range(n_comp)]
+            lines.append(f"{out_var} = pd.DataFrame(coords, columns={dim_names}, index=work_df.index)")
+            if color_col:
+                lines.append(f"{out_var}['{color_col}'] = work_df['{color_col}'].astype(str).values")
+
+            hue_arg = f", hue='{color_col}', palette=OKABE_ITO[:{out_var}['{color_col}'].nunique()]" if color_col else ""
+            if n_comp == 1:
+                lines.append("fig, ax = plt.subplots(figsize=(7.5, 4.5))")
+                lines.append(f"sbn.kdeplot(data={out_var}, x='{dim_names[0]}'{hue_arg}, fill=True, alpha=0.4, ax=ax)")
+                lines.append(f"ax.set_title('Kết quả giảm chiều {algo.upper()} (1D)', fontweight='bold')")
                 lines.append("sbn.despine()")
-            lines.append("plt.tight_layout()")
-            lines.append("plt.show()")
+                lines.append("plt.tight_layout()")
+                lines.append("plt.show()")
+            elif n_comp == 3:
+                imports.add("px")
+                c_arg = f", color='{color_col}'" if color_col else ""
+                lines.append(f"fig = px.scatter_3d({out_var}, x='{dim_names[0]}', y='{dim_names[1]}', z='{dim_names[2]}'{c_arg}, title='Giảm chiều {algo.upper()} 3D')")
+                lines.append("fig.show()")
+            else:
+                if algo == "pca":
+                    lines.append("fig, axes = plt.subplots(1, 2, figsize=(12, 4.5))")
+                    lines.append("axes[0].bar(range(1, len(model.explained_variance_ratio_)+1), model.explained_variance_ratio_ * 100, color=OKABE_ITO[0])")
+                    lines.append("axes[0].set_title('Tỷ lệ phương sai giải thích (%)', fontweight='bold')")
+                    lines.append("axes[0].set_xlabel('Thành phần chính')")
+                    lines.append(f"sbn.scatterplot(data={out_var}, x='PC1', y='PC2'{hue_arg}, alpha=0.8, ax=axes[1])")
+                    lines.append("axes[1].set_title('Không gian 2D PCA', fontweight='bold')")
+                    lines.append("sbn.despine()")
+                else:
+                    lines.append("fig, ax = plt.subplots(figsize=(7, 5))")
+                    lines.append(f"sbn.scatterplot(data={out_var}, x='{dim_names[0]}', y='{dim_names[1]}'{hue_arg}, alpha=0.8, ax=ax)")
+                    lines.append(f"ax.set_title('Kết quả giảm chiều {algo.upper()} (2D)', fontweight='bold')")
+                    lines.append("sbn.despine()")
+                lines.append("plt.tight_layout()")
+                lines.append("plt.show()")
 
     elif node_type == "clustering_viz":
         viz_mode = params.get("viz_mode", "kmeans_silhouette")
@@ -804,6 +1071,57 @@ def _build_node_code(
             lines.append("plt.tight_layout()")
             lines.append("plt.show()")
 
+    elif node_type == "classifier_eval":
+        model_type = params.get("model_type", "knn")
+        target_col = context.get("target_col", "")
+        fcols = context.get("feature_cols", [])
+        test_size = float(context.get("test_size", 0.2))
+        k_eff = int(context.get("k_eff", 5))
+        auto_std = bool(params.get("auto_standardize", True))
+        sample_vals = context.get("parsed_sample")
+        md = f"### Phân lớp & Đánh giá mô hình (Chương 4.3 & 5): `{model_type.upper()}`"
+
+        imports.update({"plt", "train_test_split", "cls_metrics"})
+        if auto_std:
+            imports.add("StandardScaler")
+        if model_type == "knn":
+            imports.add("KNeighborsClassifier")
+        elif model_type == "logreg":
+            imports.add("LogisticRegression")
+        else:
+            imports.add("RandomForest")
+
+        lines.append(f"work_df = {in_var}.dropna(subset={fcols + [target_col]}).copy()")
+        lines.append(f"X = work_df[{fcols}].values")
+        lines.append(f"y = work_df[{repr(target_col)}].astype(str)")
+        strat = ", stratify=y" if context.get("can_stratify") else ""
+        lines.append(f"X_train, X_test, y_train, y_test = train_test_split(X, y, test_size={test_size}, random_state=42{strat})")
+        if auto_std:
+            lines.append("scaler = StandardScaler()")
+            lines.append("X_train = scaler.fit_transform(X_train)")
+            lines.append("X_test = scaler.transform(X_test)")
+        if model_type == "knn":
+            lines.append(f"clf = KNeighborsClassifier(n_neighbors={k_eff})")
+        elif model_type == "logreg":
+            lines.append("clf = LogisticRegression(max_iter=1000, random_state=42)")
+        else:
+            lines.append("clf = RandomForestClassifier(n_estimators=100, random_state=42)")
+        lines.append("clf.fit(X_train, y_train)")
+        lines.append("y_pred = clf.predict(X_test)")
+        lines.append("print('Accuracy:', round(accuracy_score(y_test, y_pred), 4))")
+        lines.append("print(classification_report(y_test, y_pred, zero_division=0))")
+        if sample_vals is not None:
+            if auto_std:
+                lines.append(f"x_new = scaler.transform([{sample_vals}])")
+            else:
+                lines.append(f"x_new = [{sample_vals}]")
+            lines.append("print('Dự đoán mẫu mới:', clf.predict(x_new)[0])")
+        lines.append("fig, ax = plt.subplots(figsize=(5.5, 4.5))")
+        lines.append("ConfusionMatrixDisplay.from_predictions(y_test, y_pred, cmap='Blues', ax=ax, colorbar=False)")
+        lines.append(f"ax.set_title('Confusion Matrix ({model_type.upper()})', fontweight='bold')")
+        lines.append("plt.tight_layout()")
+        lines.append("plt.show()")
+
     return {
         "markdown": md,
         "code": "\n".join(lines),
@@ -827,8 +1145,19 @@ def _execute_single_node(
 
     if ntype == "data_source":
         path, source_name, default_target = resolve_data_source(params)
+        sample_meta = get_sample_meta(str(params.get("sample_id", "titanic"))) if params.get("source_type", "sample") != "upload" else {}
+        sep_mode = str(params.get("sep_mode") or sample_meta.get("default_sep", "auto"))
+        has_header = bool(params["has_header"]) if "has_header" in params else bool(sample_meta.get("default_has_header", True))
+        col_names = str(params["col_names"]) if "col_names" in params else str(sample_meta.get("default_col_names", ""))
         auto_strip = bool(params.get("auto_strip_empty", False))
-        df = read_tabular_file(path, auto_strip_empty=auto_strip)
+        df = read_tabular_file(
+            path,
+            auto_strip_empty=auto_strip,
+            sep_mode=sep_mode,
+            has_header=has_header,
+            col_names=col_names,
+        )
+        resolved_sep = _detect_text_sep(path, sep_mode) if not str(path).lower().endswith((".xlsx", ".xls")) else ""
         target_col = params.get("target_col")
         if target_col is None:
             target_col = default_target if default_target in df.columns else ""
@@ -842,7 +1171,14 @@ def _execute_single_node(
             "preview": _df_preview_payload(df, 10),
         }
         subtitle = f"{source_name} ({df.shape[0]}×{df.shape[1]})"
-        code_ctx = {"source_path": str(path), "source_name": source_name}
+        code_ctx = {
+            "source_path": str(path),
+            "source_name": source_name,
+            "sep_mode": sep_mode,
+            "resolved_sep": resolved_sep,
+            "has_header": has_header,
+            "col_names": col_names,
+        }
         df_out, profile_out = df, profile
 
     elif df_in is None or profile_in is None:
@@ -852,6 +1188,184 @@ def _execute_single_node(
         audit = run_data_audit(df_in, profile_in)
         ui = {"kind": "audit_report", **audit}
         subtitle = f"{audit['stats']['total_issues']} vấn đề được phát hiện"
+        df_out, profile_out = df_in, profile_in
+
+    elif ntype == "filter_compute":
+        df = df_in.copy()
+        f_col = str(params.get("filter_col") or "")
+        f_op = str(params.get("filter_op") or "none")
+        raw_v1 = str(params.get("filter_val") or "").strip()
+        raw_v2 = str(params.get("filter_val2") or "").strip()
+        v1: Any = None
+        v2: Any = None
+        if f_col in df.columns and f_op != "none" and raw_v1 != "":
+            is_num = pd.api.types.is_numeric_dtype(df[f_col])
+            v1 = float(raw_v1) if is_num else raw_v1
+            if f_op == "between" and raw_v2 != "":
+                v2 = float(raw_v2) if is_num else raw_v2
+                df = df[df[f_col].between(v1, v2)].reset_index(drop=True)
+            elif f_op == "==":
+                df = df[df[f_col].astype(str) == str(v1)].reset_index(drop=True) if not is_num else df[df[f_col] == v1].reset_index(drop=True)
+            elif f_op == "!=":
+                df = df[df[f_col].astype(str) != str(v1)].reset_index(drop=True) if not is_num else df[df[f_col] != v1].reset_index(drop=True)
+            elif is_num:
+                if f_op == ">":
+                    df = df[df[f_col] > v1].reset_index(drop=True)
+                elif f_op == ">=":
+                    df = df[df[f_col] >= v1].reset_index(drop=True)
+                elif f_op == "<":
+                    df = df[df[f_col] < v1].reset_index(drop=True)
+                elif f_op == "<=":
+                    df = df[df[f_col] <= v1].reset_index(drop=True)
+            else:
+                raise ValueError(f"Toán tử '{f_op}' chỉ áp dụng cho cột định lượng.")
+        else:
+            f_col = ""
+
+        new_col = str(params.get("new_col_name") or "").strip()
+        src_col = str(params.get("source_col") or "")
+        math_op = str(params.get("math_op") or "none")
+        math_const = float(params.get("math_const", 1.0))
+        if new_col and src_col in df.columns and pd.api.types.is_numeric_dtype(df[src_col]) and math_op != "none":
+            if math_op == "mul":
+                df[new_col] = df[src_col] * math_const
+            elif math_op == "div":
+                if math_const == 0:
+                    raise ValueError("Không thể chia cho 0.")
+                df[new_col] = df[src_col] / math_const
+            elif math_op == "add":
+                df[new_col] = df[src_col] + math_const
+            elif math_op == "sub":
+                df[new_col] = df[src_col] - math_const
+        else:
+            src_col = src_col if src_col in df.columns else ""
+
+        quick_calc: dict[str, Any] = {}
+        speed_col_eff = ""
+        if params.get("calc_mode") == "travel_time_km":
+            num_pool = df.select_dtypes(include="number").columns.tolist()
+            cand = str(params.get("speed_col") or "")
+            speed_col_eff = cand if cand in num_pool else (new_col if new_col in num_pool else (src_col if src_col in num_pool else (num_pool[0] if num_pool else "")))
+            if not speed_col_eff:
+                raise ValueError("Cần 1 cột vận tốc định lượng để tính thời gian di chuyển.")
+            v_mean = float(df[speed_col_eff].dropna().mean())
+            if v_mean <= 0:
+                raise ValueError("Vận tốc trung bình phải > 0.")
+            unit = str(params.get("speed_unit") or "knot")
+            dist = float(params.get("distance_km", 9300.0))
+            v_kmh = v_mean * (0.514 * 3.6) if unit == "knot" else (v_mean * 3.6 if unit == "m/s" else v_mean)
+            total_h = dist / v_kmh
+            days = int(total_h // 24)
+            rem_h = round(total_h % 24, 2)
+            quick_calc = {
+                "v_mean_raw": round(v_mean, 4),
+                "v_mean_kmh": round(v_kmh, 2),
+                "distance_km": dist,
+                "total_hours": round(total_h, 2),
+                "days": days,
+                "rem_hours": rem_h,
+                "summary": f"Vận tốc TB = {v_mean:.2f} {unit} ({v_kmh:.2f} km/h) → Đi {dist:g} km mất {total_h:.2f} giờ (~ {days} ngày {rem_h:.2f} giờ)",
+            }
+
+        profile = infer_column_profiles(df, target_col=profile_in.get("target_col"))
+        ui = {
+            "kind": "filter_compute_result",
+            "before_shape": list(df_in.shape),
+            "after_shape": list(df.shape),
+            "quick_calc": quick_calc,
+            "preview": _df_preview_payload(df, 10),
+        }
+        subtitle = f"{df.shape[0]}×{df.shape[1]} dòng" + (f" | {quick_calc['days']}d {quick_calc['rem_hours']}h" if quick_calc else "")
+        code_ctx = {
+            "filter_col": f_col,
+            "filter_v1": v1,
+            "filter_v2": v2,
+            "source_col": src_col,
+            "speed_col_eff": speed_col_eff,
+        }
+        df_out, profile_out = df, profile
+
+    elif ntype == "desc_stats":
+        groups = get_columns_by_role_and_scale(profile_in)
+        cols = [c for c in (params.get("columns") or []) if c in df_in.columns and pd.api.types.is_numeric_dtype(df_in[c])]
+        if not cols:
+            cols = groups["numeric_all"][:8]
+        if not cols:
+            raise ValueError("Cần ít nhất 1 cột định lượng để tính thống kê mô tả.")
+
+        stats_rows = []
+        skew_analyses = []
+        for col in cols:
+            s = df_in[col].dropna().astype(float)
+            if s.empty:
+                continue
+            mean_v = float(s.mean())
+            std_v = float(s.std()) if len(s) > 1 else 0.0
+            q25, med_v, q75 = [float(x) for x in s.quantile([0.25, 0.5, 0.75])]
+            iqr_v = q75 - q25
+            skew_v = float(s.skew()) if len(s) >= 3 else 0.0
+            stats_rows.append(
+                {
+                    "col": col,
+                    "count": int(len(s)),
+                    "mean": round(mean_v, 4),
+                    "std": round(std_v, 4),
+                    "min": round(float(s.min()), 4),
+                    "q25": round(q25, 4),
+                    "median": round(med_v, 4),
+                    "q75": round(q75, 4),
+                    "max": round(float(s.max()), 4),
+                    "iqr": round(iqr_v, 4),
+                    "skew": round(skew_v, 4),
+                }
+            )
+            tol = max(abs(std_v) * 1e-3, 1e-9)
+            if mean_v - med_v > tol:
+                mm_dir, mm_concl = 1, "Lệch PHẢI (Mean > Median)"
+            elif med_v - mean_v > tol:
+                mm_dir, mm_concl = -1, "Lệch TRÁI (Mean < Median)"
+            else:
+                mm_dir, mm_concl = 0, "Đối xứng (Mean ≈ Median)"
+
+            if skew_v > 0.05:
+                sk_dir, sk_concl = 1, "Lệch PHẢI (Skewness > 0)"
+            elif skew_v < -0.05:
+                sk_dir, sk_concl = -1, "Lệch TRÁI (Skewness < 0)"
+            else:
+                sk_dir, sk_concl = 0, "Gần đối xứng (|Skew| ≤ 0.05)"
+
+            is_contra = mm_dir != sk_dir
+            if mm_dir != 0 and sk_dir != 0 and mm_dir != sk_dir:
+                expl = (
+                    "Có sự mâu thuẫn giữa Mean–Median và Skewness! Nguyên nhân: Mean chỉ phản ánh tâm khối lượng, "
+                    "nên dễ bị lệch ngược hướng trong phân phối đa đỉnh hoặc rời rạc; trong khi Skewness dùng lũy thừa bậc 3 (x - μ)³ "
+                    "nên nhạy mạnh hơn với độ dài/trọng số các giá trị ở đuôi (outliers)."
+                )
+            elif is_contra:
+                expl = "Hai tiêu chí hơi khác nhẹ do dữ liệu gần đối xứng (chênh lệch Mean–Median nhỏ nhưng đuôi dài nhẹ, hoặc ngược lại)."
+            else:
+                expl = "Kết luận từ Mean–Median và Skewness hoàn toàn thống nhất."
+
+            skew_analyses.append(
+                {
+                    "col": col,
+                    "mean": round(mean_v, 4),
+                    "median": round(med_v, 4),
+                    "skew": round(skew_v, 4),
+                    "mean_vs_median_conclusion": mm_concl,
+                    "skew_conclusion": sk_concl,
+                    "is_contradiction": is_contra,
+                    "explanation": expl,
+                }
+            )
+
+        ui = {
+            "kind": "desc_stats_result",
+            "stats_rows": stats_rows,
+            "skew_analyses": skew_analyses,
+        }
+        subtitle = f"Thống kê & Độ lệch ({len(stats_rows)} cột)"
+        code_ctx = {"resolved_cols": cols}
         df_out, profile_out = df_in, profile_in
 
     elif ntype == "clean_missing":
@@ -917,48 +1431,84 @@ def _execute_single_node(
             cols = groups["numeric_features"][:4] or groups["numeric_all"][:4]
         method = params.get("method", "clip_iqr")
         factor = float(params.get("iqr_factor", 1.5))
+        sigma_k = float(params.get("sigma_k", 3.0))
+        is_sigma = method.endswith("3sigma")
+        is_detect = method.startswith("detect_")
 
         df = df_in.copy()
         affected = {}
+        outlier_details = []
         for col in cols:
             s = df[col].dropna()
             if len(s) < 4:
                 continue
-            q1, q3 = float(s.quantile(0.25)), float(s.quantile(0.75))
-            iqr = q3 - q1
-            low, high = q1 - factor * iqr, q3 + factor * iqr
-            cnt = int(((s < low) | (s > high)).sum())
-            affected[col] = cnt
-            if method == "clip_iqr":
-                df[col] = df[col].clip(low, high)
+            if is_sigma:
+                mu, sd = float(s.mean()), float(s.std())
+                low, high = mu - sigma_k * sd, mu + sigma_k * sd
             else:
+                q1, q3 = float(s.quantile(0.25)), float(s.quantile(0.75))
+                iqr = q3 - q1
+                low, high = q1 - factor * iqr, q3 + factor * iqr
+
+            out_mask = (df[col] < low) | (df[col] > high)
+            out_vals = df.loc[out_mask, col].dropna()
+            cnt = int(len(out_vals))
+            affected[col] = cnt
+            outlier_details.append(
+                {
+                    "col": col,
+                    "rule": f"{sigma_k:g}-Sigma" if is_sigma else f"IQR×{factor:g}",
+                    "low": round(low, 4),
+                    "high": round(high, 4),
+                    "count": cnt,
+                    "samples": [{"row": int(idx), "value": round(float(val), 4)} for idx, val in out_vals.head(25).items()],
+                }
+            )
+            if method in ("clip_iqr", "clip_3sigma"):
+                df[col] = df[col].clip(low, high)
+            elif method in ("remove_iqr", "remove_3sigma"):
                 df = df[df[col].between(low, high) | df[col].isna()]
         df = df.reset_index(drop=True)
 
-        # Mini before/after boxplot for the first column
+        # Mini visualization for the first column
         img_b64 = None
         if cols:
             c0 = cols[0]
-            fig, axes = plt.subplots(1, 2, figsize=(7.5, 3.3))
-            sbn.boxplot(y=df_in[c0].dropna(), color="#E69F00", ax=axes[0])
-            axes[0].set_title(f"Trước xử lý ({c0})", fontsize=10)
-            sbn.boxplot(y=df[c0].dropna(), color="#009E73", ax=axes[1])
-            axes[1].set_title(f"Sau xử lý ({c0})", fontsize=10)
-            for a in axes:
-                _apply_ch3_style(a, "y")
+            if is_detect:
+                fig, ax = plt.subplots(figsize=(7.2, 3.5))
+                s0 = df_in[c0].dropna()
+                d0 = outlier_details[0] if outlier_details else None
+                sbn.histplot(s0, bins=18, kde=True, color="#0072B2", alpha=0.6, ax=ax)
+                if d0:
+                    ax.axvline(d0["low"], color="#dc2626", linestyle="--", label=f"Ngưỡng dưới: {d0['low']}")
+                    ax.axvline(d0["high"], color="#dc2626", linestyle="--", label=f"Ngưỡng trên: {d0['high']}")
+                    ax.legend(frameon=False, fontsize=8.5)
+                ax.set_title(f"Phát hiện ngoại lai {d0['rule'] if d0 else ''} ({c0})", fontsize=10, fontweight="bold")
+                _apply_ch3_style(ax, "y")
+            else:
+                fig, axes = plt.subplots(1, 2, figsize=(7.5, 3.3))
+                sbn.boxplot(y=df_in[c0].dropna(), color="#E69F00", ax=axes[0])
+                axes[0].set_title(f"Trước xử lý ({c0})", fontsize=10)
+                sbn.boxplot(y=df[c0].dropna(), color="#009E73", ax=axes[1])
+                axes[1].set_title(f"Sau xử lý ({c0})", fontsize=10)
+                for a in axes:
+                    _apply_ch3_style(a, "y")
             plt.tight_layout()
             img_b64 = _fig_to_base64(fig)
 
         profile = infer_column_profiles(df, target_col=profile_in.get("target_col"))
         ui = {
             "kind": "outlier_result",
+            "method": method,
             "affected": affected,
+            "outlier_details": outlier_details,
             "before_rows": int(len(df_in)),
             "after_rows": int(len(df)),
             "image_base64": img_b64,
             "preview": _df_preview_payload(df, 8),
         }
-        subtitle = f"{method}: {len(cols)} cột ({len(df)} dòng)"
+        total_out = sum(affected.values())
+        subtitle = f"{method}: {total_out} ngoại lai ({len(df)} dòng)"
         code_ctx = {"resolved_cols": cols}
         df_out, profile_out = df, profile
 
@@ -1037,6 +1587,9 @@ def _execute_single_node(
         log_scale = bool(params.get("log_scale", False))
         limit_colors = bool(params.get("limit_colors", True))
         bins = max(3, int(params.get("bins", 15)))
+        xlabel = str(params.get("xlabel") or "")
+        ylabel = str(params.get("ylabel") or "")
+        show_legend = bool(params.get("show_legend", True))
         title = params.get("title") or f"Phân phối {x_col} ({ctype})"
 
         warnings.extend(check_chart_guardrails("dist_chart", {**params, "x_col": x_col, "group_col": group_col}, df_in, profile_in))
@@ -1052,50 +1605,88 @@ def _execute_single_node(
             plot_df = plot_df[plot_df[x_col] > 0]
             warnings.append(f"Đã lọc các giá trị ≤ 0 của '{x_col}' để hiển thị trên trục Log.")
 
-        fig, ax = plt.subplots(figsize=(7.6, 4.6))
-        if ctype == "qq":
-            vals = plot_df[x_col].dropna()
-            if log_scale:
-                vals = np.log1p(vals[vals >= 0])
-            stats.probplot(vals, dist="norm", plot=ax)
-            _apply_ch3_style(ax, "both")
+        extra_note = ""
+        bins_list = _parse_bins_list(str(params.get("bins_list") or "5, 10, 20"))
+        multi_cols = [c for c in (params.get("multi_cols") or []) if c in df_in.columns and pd.api.types.is_numeric_dtype(df_in[c])]
+        if not multi_cols:
+            multi_cols = groups["numeric_all"][:8] or [x_col]
+
+        if ctype == "multi_bins_hist":
+            fig, axes = plt.subplots(1, len(bins_list), figsize=(4.4 * len(bins_list), 4.2))
+            axes_list = [axes] if len(bins_list) == 1 else list(axes)
+            for ax, b in zip(axes_list, bins_list):
+                sbn.histplot(data=plot_df, x=x_col, bins=b, kde=True, color=OKABE_ITO[0], alpha=0.65, ax=ax)
+                ax.set_title(f"Bins = {b}", fontweight="bold")
+                _apply_labels_and_legend(ax, xlabel, ylabel, show_legend)
+                _apply_ch3_style(ax, "y")
+            fig.suptitle(title, fontweight="bold", y=1.03)
+            plt.tight_layout()
+        elif ctype == "multi_boxplot":
+            fig, axes = plt.subplots(1, len(multi_cols), figsize=(max(7.5, 2.7 * len(multi_cols)), 4.4))
+            axes_list = [axes] if len(multi_cols) == 1 else list(axes)
+            out_notes = []
+            for idx_c, (ax, c) in enumerate(zip(axes_list, multi_cols)):
+                s_c = df_in[c].dropna()
+                sbn.boxplot(y=s_c, color=OKABE_ITO[idx_c % len(OKABE_ITO)], ax=ax)
+                ax.set_title(c, fontweight="bold", fontsize=10)
+                _apply_labels_and_legend(ax, xlabel, ylabel, False)
+                _apply_ch3_style(ax, "y")
+                if len(s_c) >= 4:
+                    q1, q3 = float(s_c.quantile(0.25)), float(s_c.quantile(0.75))
+                    iqr = q3 - q1
+                    n_out = int(((s_c < q1 - 1.5 * iqr) | (s_c > q3 + 1.5 * iqr)).sum())
+                    if n_out > 0:
+                        out_notes.append(f"{c} ({n_out} điểm)")
+            extra_note = ("Các cột chứa outlier (IQR): " + ", ".join(out_notes)) if out_notes else "Không phát hiện outlier (IQR) ở các cột đã chọn."
+            fig.suptitle(title, fontweight="bold", y=1.03)
+            plt.tight_layout()
         else:
-            pal_n = OKABE_ITO[: max(1, plot_df[group_col].nunique())] if group_col else OKABE_ITO
-            hue_kw = {"hue": group_col, "palette": pal_n} if group_col else {}
-            if ctype == "histogram":
-                sbn.histplot(data=plot_df, x=x_col, bins=bins, kde=True, alpha=0.65, ax=ax, **hue_kw)
-            elif ctype == "kde":
-                sbn.kdeplot(data=plot_df, x=x_col, fill=True, alpha=0.35, ax=ax, **hue_kw)
-            elif ctype == "boxplot":
-                if group_col:
-                    sbn.boxplot(data=plot_df, x=group_col, y=x_col, hue=group_col, legend=False, palette=pal_n, ax=ax)
-                else:
-                    sbn.boxplot(data=plot_df, y=x_col, color=OKABE_ITO[0], ax=ax)
-            elif ctype == "violin":
-                if group_col:
-                    sbn.violinplot(data=plot_df, x=group_col, y=x_col, hue=group_col, legend=False, palette=pal_n, inner="quartile", ax=ax)
-                else:
-                    sbn.violinplot(data=plot_df, y=x_col, color=OKABE_ITO[0], inner="quartile", ax=ax)
-            elif ctype == "strip":
-                if group_col:
-                    sbn.stripplot(data=plot_df, x=group_col, y=x_col, hue=group_col, legend=False, palette=pal_n, alpha=0.6, jitter=True, ax=ax)
-                else:
-                    sbn.stripplot(data=plot_df, y=x_col, color=OKABE_ITO[0], alpha=0.6, jitter=True, ax=ax)
-            elif ctype == "ecdf":
-                sbn.ecdfplot(data=plot_df, x=x_col, ax=ax, **hue_kw)
+            fig, ax = plt.subplots(figsize=(7.6, 4.6))
+            if ctype == "qq":
+                vals = plot_df[x_col].dropna()
+                if log_scale:
+                    vals = np.log1p(vals[vals >= 0])
+                stats.probplot(vals, dist="norm", plot=ax)
+                _apply_ch3_style(ax, "both")
+            else:
+                pal_n = OKABE_ITO[: max(1, plot_df[group_col].nunique())] if group_col else OKABE_ITO
+                hue_kw = {"hue": group_col, "palette": pal_n} if group_col else {}
+                if ctype == "histogram":
+                    sbn.histplot(data=plot_df, x=x_col, bins=bins, kde=True, alpha=0.65, ax=ax, **hue_kw)
+                elif ctype == "kde":
+                    sbn.kdeplot(data=plot_df, x=x_col, fill=True, alpha=0.35, ax=ax, **hue_kw)
+                elif ctype == "boxplot":
+                    if group_col:
+                        sbn.boxplot(data=plot_df, x=group_col, y=x_col, hue=group_col, legend=False, palette=pal_n, ax=ax)
+                    else:
+                        sbn.boxplot(data=plot_df, y=x_col, color=OKABE_ITO[0], ax=ax)
+                elif ctype == "violin":
+                    if group_col:
+                        sbn.violinplot(data=plot_df, x=group_col, y=x_col, hue=group_col, legend=False, palette=pal_n, inner="quartile", ax=ax)
+                    else:
+                        sbn.violinplot(data=plot_df, y=x_col, color=OKABE_ITO[0], inner="quartile", ax=ax)
+                elif ctype == "strip":
+                    if group_col:
+                        sbn.stripplot(data=plot_df, x=group_col, y=x_col, hue=group_col, legend=False, palette=pal_n, alpha=0.6, jitter=True, ax=ax)
+                    else:
+                        sbn.stripplot(data=plot_df, y=x_col, color=OKABE_ITO[0], alpha=0.6, jitter=True, ax=ax)
+                elif ctype == "ecdf":
+                    sbn.ecdfplot(data=plot_df, x=x_col, ax=ax, **hue_kw)
 
-            if log_scale:
-                if ctype in ("boxplot", "violin", "strip"):
-                    ax.set_yscale("log")
-                else:
-                    ax.set_xscale("log")
-            _apply_ch3_style(ax, "y")
+                if log_scale:
+                    if ctype in ("boxplot", "violin", "strip"):
+                        ax.set_yscale("log")
+                    else:
+                        ax.set_xscale("log")
+                _apply_ch3_style(ax, "y")
 
-        ax.set_title(title, fontweight="bold", pad=10)
-        plt.tight_layout()
-        ui = {"kind": "chart", "render_mode": "image", "image_base64": _fig_to_base64(fig)}
+            ax.set_title(title, fontweight="bold", pad=10)
+            _apply_labels_and_legend(ax, xlabel, ylabel, show_legend)
+            plt.tight_layout()
+
+        ui = {"kind": "chart", "render_mode": "image", "image_base64": _fig_to_base64(fig), "extra_note": extra_note}
         subtitle = f"{ctype}: {x_col}" + (f" theo {group_col}" if group_col else "")
-        code_ctx = {"x_col": x_col, "group_col": group_col, "group_capped": group_capped}
+        code_ctx = {"x_col": x_col, "group_col": group_col, "group_capped": group_capped, "bins_list": bins_list, "multi_cols": multi_cols}
         df_out, profile_out = df_in, profile_in
 
     elif ntype == "amount_chart":
@@ -1105,14 +1696,19 @@ def _execute_single_node(
         if not cat_col:
             cat_col = str(df_in.columns[0])
         subcat_col = params.get("subcat_col") if params.get("subcat_col") in df_in.columns and params.get("subcat_col") != cat_col else ""
+        facet_col = params.get("facet_col") if params.get("facet_col") in df_in.columns and params.get("facet_col") not in (cat_col, subcat_col) else ""
         if ctype in ("grouped_bar", "stacked_bar", "parallel_sets") and not subcat_col:
             others = [c for c in groups["categorical_all"] if c != cat_col]
             if others:
                 subcat_col = others[0]
         val_col = params.get("val_col") if params.get("val_col") in df_in.columns and pd.api.types.is_numeric_dtype(df_in[params.get("val_col")]) else ""
         agg_func = params.get("agg_func", "count")
+        stat_mode = params.get("stat_mode", "raw")
         log_scale = bool(params.get("log_scale", False))
         limit_colors = bool(params.get("limit_colors", True))
+        xlabel = str(params.get("xlabel") or "")
+        ylabel = str(params.get("ylabel") or "")
+        show_legend = bool(params.get("show_legend", True))
         title = params.get("title") or f"{cat_col} ({ctype})"
 
         warnings.extend(check_chart_guardrails("amount_chart", {**params, "cat_col": cat_col, "subcat_col": subcat_col}, df_in, profile_in))
@@ -1142,6 +1738,46 @@ def _execute_single_node(
             ui = {"kind": "chart", "render_mode": "plotly", "plotly_json": json.loads(fig.to_json())}
             subtitle = f"Treemap: {' / '.join(path_cols)}"
             code_ctx = {"cat_col": cat_col, "subcat_col": subcat_col, "val_col": val_col}
+        elif facet_col and ctype in ("bar_v", "bar_h", "grouped_bar", "stacked_bar"):
+            f_series = df_in[facet_col].fillna("NA").astype(str)
+            f_vals = f_series.value_counts().head(5).index.tolist()
+            fig, axes = plt.subplots(1, len(f_vals), figsize=(4.3 * len(f_vals), 4.4), sharey=(ctype != "bar_h"))
+            axes_list = [axes] if len(f_vals) == 1 else list(axes)
+            default_lbl = "Tỷ lệ (%)" if stat_mode != "raw" else "Số lượng"
+            for ax, fv in zip(axes_list, f_vals):
+                sub = df_in[f_series == fv]
+                if subcat_col or ctype in ("grouped_bar", "stacked_bar"):
+                    sc_eff = subcat_col or cat_col
+                    s1 = sub[cat_col].fillna("NA").astype(str)
+                    s2 = sub[sc_eff].fillna("NA").astype(str)
+                    ct = pd.crosstab(s1, s2)
+                    if stat_mode == "pct_group":
+                        ct = ct.div(ct.sum(axis=1).replace(0, 1), axis=0) * 100
+                    elif stat_mode == "pct_total":
+                        tot = max(float(ct.to_numpy().sum()), 1.0)
+                        ct = ct / tot * 100
+                    kind = "barh" if ctype == "bar_h" else "bar"
+                    ct.plot(kind=kind, stacked=(ctype == "stacked_bar"), color=OKABE_ITO[: ct.shape[1]], ax=ax)
+                    if not show_legend and ax.get_legend() is not None:
+                        ax.get_legend().remove()
+                else:
+                    s_val = sub[cat_col].fillna("NA").astype(str).value_counts()
+                    if stat_mode != "raw":
+                        s_val = s_val / max(float(s_val.sum()), 1.0) * 100
+                    if ctype == "bar_h":
+                        bars = ax.barh(s_val.index[::-1], s_val.values[::-1], color=OKABE_ITO[0])
+                        ax.bar_label(bars, fmt="%.1f%%" if stat_mode != "raw" else "%g", padding=3, fontsize=8.5)
+                    else:
+                        bars = ax.bar(s_val.index, s_val.values, color=OKABE_ITO[0])
+                        ax.bar_label(bars, fmt="%.1f%%" if stat_mode != "raw" else "%g", padding=3, fontsize=8.5)
+                ax.set_title(f"{facet_col} = {fv}", fontweight="bold", fontsize=10)
+                _apply_labels_and_legend(ax, xlabel, ylabel or (default_lbl if ctype != "bar_h" else ""), show_legend)
+                _apply_ch3_style(ax, "x" if ctype == "bar_h" else "y")
+            fig.suptitle(title, fontweight="bold", y=1.03)
+            plt.tight_layout()
+            ui = {"kind": "chart", "render_mode": "image", "image_base64": _fig_to_base64(fig)}
+            subtitle = f"{ctype} ({stat_mode}): {cat_col} | {facet_col}"
+            code_ctx = {"cat_col": cat_col, "subcat_col": subcat_col, "facet_col": facet_col, "facet_vals": f_vals, "val_col": val_col}
         elif ctype in ("grouped_bar", "stacked_bar") and subcat_col:
             s1 = df_in[cat_col].fillna("NA").astype(str)
             s2 = df_in[subcat_col].fillna("NA").astype(str)
@@ -1151,10 +1787,15 @@ def _execute_single_node(
             if limit_colors and s2.nunique() > 5:
                 s2, _ = _limit_top_categories(s2, 5)
             ct = pd.crosstab(s1, s2)
+            if stat_mode == "pct_group":
+                ct = ct.div(ct.sum(axis=1).replace(0, 1), axis=0) * 100
+            elif stat_mode == "pct_total":
+                ct = ct / max(float(ct.to_numpy().sum()), 1.0) * 100
             fig, ax = plt.subplots(figsize=(8.2, 4.6))
             ct.plot(kind="bar", stacked=(ctype == "stacked_bar"), color=OKABE_ITO[: ct.shape[1]], ax=ax)
             ax.set_title(title, fontweight="bold")
-            ax.set_ylabel("Số lượng")
+            default_lbl = "Tỷ lệ (%)" if stat_mode != "raw" else "Số lượng"
+            _apply_labels_and_legend(ax, xlabel, ylabel or default_lbl, show_legend)
             plt.xticks(rotation=20, ha="right")
             _apply_ch3_style(ax, "y")
             plt.tight_layout()
@@ -1173,6 +1814,11 @@ def _execute_single_node(
                 agg_s = pd.concat([agg_s.iloc[:4], pd.Series({"Khác": agg_s.iloc[4:].sum()})])
                 cat_capped = True
 
+            if stat_mode != "raw" and ctype not in ("pie", "donut"):
+                agg_s = agg_s / max(float(agg_s.sum()), 1.0) * 100
+
+            default_lbl = "Tỷ lệ (%)" if stat_mode != "raw" else ""
+            fmt_str = "%.1f%%" if stat_mode != "raw" else "%g"
             fig, ax = plt.subplots(figsize=(7.6, 4.6))
             if ctype in ("pie", "donut"):
                 if (agg_s <= 0).any():
@@ -1195,19 +1841,22 @@ def _execute_single_node(
                 ax.scatter(x_vals, y_pos, color=OKABE_ITO[0], s=85, zorder=3)
                 if log_scale:
                     ax.set_xscale("log")
+                _apply_labels_and_legend(ax, xlabel or default_lbl, ylabel, show_legend)
                 _apply_ch3_style(ax, "x")
             elif ctype == "bar_h":
                 bars = ax.barh(agg_s.index[::-1], agg_s.values[::-1], color=OKABE_ITO[0])
-                ax.bar_label(bars, padding=4, fontsize=9)
+                ax.bar_label(bars, fmt=fmt_str, padding=4, fontsize=9)
                 if log_scale:
                     ax.set_xscale("log")
+                _apply_labels_and_legend(ax, xlabel or default_lbl, ylabel, show_legend)
                 _apply_ch3_style(ax, "x")
             else:
                 bars = ax.bar(agg_s.index, agg_s.values, color=OKABE_ITO[0])
-                ax.bar_label(bars, padding=3, fontsize=9)
+                ax.bar_label(bars, fmt=fmt_str, padding=3, fontsize=9)
                 if log_scale:
                     ax.set_yscale("log")
                 plt.xticks(rotation=20, ha="right")
+                _apply_labels_and_legend(ax, xlabel, ylabel or default_lbl, show_legend)
                 _apply_ch3_style(ax, "y")
 
             ax.set_title(title, fontweight="bold")
@@ -1228,6 +1877,9 @@ def _execute_single_node(
             raise ValueError("Cần ít nhất 1 cột định lượng để vẽ biểu đồ xu thế / radar.")
         group_col = params.get("group_col") if params.get("group_col") in df_in.columns else ""
         smooth_window = int(params.get("smooth_window", 0) or 0)
+        xlabel = str(params.get("xlabel") or "")
+        ylabel = str(params.get("ylabel") or "")
+        show_legend = bool(params.get("show_legend", True))
         title = params.get("title") or f"Xu thế & Hệ cực ({ctype})"
 
         warnings.extend(check_chart_guardrails("trend_chart", {**params, "x_col": x_col}, df_in, profile_in))
@@ -1243,7 +1895,7 @@ def _execute_single_node(
             else:
                 means = df_in[y_cols].mean()
                 fig.add_trace(go.Scatterpolar(r=means.values, theta=y_cols, fill="toself", name="Trung bình"))
-            fig.update_layout(title=title, height=460, polar=dict(radialaxis=dict(visible=True)))
+            fig.update_layout(title=title, showlegend=show_legend, height=460, polar=dict(radialaxis=dict(visible=True)))
             ui = {"kind": "chart", "render_mode": "plotly", "plotly_json": json.loads(fig.to_json())}
         elif ctype == "radar":
             if len(y_cols) < 3:
@@ -1257,7 +1909,8 @@ def _execute_single_node(
                     vals = row.tolist() + [row.iloc[0]]
                     ax.plot(angles, vals, color=OKABE_ITO[idx], linewidth=2, label=str(name))
                     ax.fill(angles, vals, color=OKABE_ITO[idx], alpha=0.15)
-                ax.legend(loc="upper right", bbox_to_anchor=(1.22, 1.1))
+                if show_legend:
+                    ax.legend(loc="upper right", bbox_to_anchor=(1.22, 1.1))
             else:
                 vals = df_in[y_cols].mean().tolist()
                 vals += vals[:1]
@@ -1287,6 +1940,7 @@ def _execute_single_node(
                 ax.stackplot(x_vals, *ys, labels=y_cols[:5], colors=OKABE_ITO[: len(y_cols[:5])], alpha=0.82, baseline=baseline)
             ax.legend(frameon=False)
             ax.set_title(title, fontweight="bold")
+            _apply_labels_and_legend(ax, xlabel or x_col, ylabel, show_legend)
             _apply_ch3_style(ax, "y")
             plt.tight_layout()
             ui = {"kind": "chart", "render_mode": "image", "image_base64": _fig_to_base64(fig)}
@@ -1310,6 +1964,9 @@ def _execute_single_node(
         jitter = float(params.get("jitter", 0.0))
         reg_line = bool(params.get("reg_line", False))
         limit_colors = bool(params.get("limit_colors", True))
+        xlabel = str(params.get("xlabel") or "")
+        ylabel = str(params.get("ylabel") or "")
+        show_legend = bool(params.get("show_legend", True))
         title = params.get("title") or f"Tương quan ({ctype})"
 
         warnings.extend(check_chart_guardrails("corr_chart", {**params, "alpha": alpha, "hue_col": hue_col}, df_in, profile_in))
@@ -1323,6 +1980,7 @@ def _execute_single_node(
             fig, ax = plt.subplots(figsize=(7.4, 5.8))
             sbn.heatmap(corr_mat, annot=True, fmt=".2f", cmap="coolwarm", center=0, square=True, ax=ax)
             ax.set_title(title, fontweight="bold")
+            _apply_labels_and_legend(ax, xlabel, ylabel, show_legend)
             plt.tight_layout()
             ui = {"kind": "chart", "render_mode": "image", "image_base64": _fig_to_base64(fig)}
             subtitle = f"Heatmap ({method}, {len(corr_cols)} biến)"
@@ -1337,8 +1995,9 @@ def _execute_single_node(
             pc_df = df_in[cols_need].dropna().copy()
             pc_df[pcol], hue_capped = _limit_top_categories(pc_df[pcol], 5)
             fig, ax = plt.subplots(figsize=(8.6, 4.6))
-            pd.plotting.parallel_coordinates(pc_df, class_column=pcol, color=OKABE_ITO, alpha=0.5, ax=ax)
+            pd.plotting.parallel_coordinates(pc_df, class_column=pcol, color=OKABE_ITO[: max(1, pc_df[pcol].nunique())], alpha=0.5, ax=ax)
             ax.set_title(title, fontweight="bold")
+            _apply_labels_and_legend(ax, xlabel, ylabel, show_legend)
             _apply_ch3_style(ax, "x")
             plt.tight_layout()
             ui = {"kind": "chart", "render_mode": "image", "image_base64": _fig_to_base64(fig)}
@@ -1354,6 +2013,8 @@ def _execute_single_node(
             plot_df[fcol], _ = _limit_top_categories(plot_df[fcol], 6)
             g = sbn.relplot(data=plot_df, x=x_col, y=y_col, col=fcol, col_wrap=3, height=3.1, alpha=alpha, color=OKABE_ITO[0])
             g.figure.suptitle(title, y=1.03, fontweight="bold")
+            if xlabel or ylabel:
+                g.set_axis_labels(xlabel or x_col, ylabel or y_col)
             ui = {"kind": "chart", "render_mode": "image", "image_base64": _fig_to_base64(g.figure)}
             subtitle = f"Small Multiples theo {fcol}"
         elif ctype == "hexbin":
@@ -1363,8 +2024,8 @@ def _execute_single_node(
             fig, ax = plt.subplots(figsize=(7.4, 5.0))
             hb = ax.hexbin(sub[x_col], sub[y_col], gridsize=24, cmap="Blues", mincnt=1)
             fig.colorbar(hb, ax=ax, label="Số điểm")
-            ax.set_xlabel(x_col)
-            ax.set_ylabel(y_col)
+            ax.set_xlabel(xlabel or x_col)
+            ax.set_ylabel(ylabel or y_col)
             ax.set_title(title, fontweight="bold")
             _apply_ch3_style(ax, "both")
             plt.tight_layout()
@@ -1396,6 +2057,7 @@ def _execute_single_node(
             if reg_line and ctype == "scatter":
                 sbn.regplot(data=plot_df, x=x_col, y=y_col, scatter=False, color="#1e293b", ax=ax)
             ax.set_title(title, fontweight="bold")
+            _apply_labels_and_legend(ax, xlabel, ylabel, show_legend)
             _apply_ch3_style(ax, "both")
             plt.tight_layout()
             ui = {"kind": "chart", "render_mode": "image", "image_base64": _fig_to_base64(fig)}
@@ -1522,129 +2184,191 @@ def _execute_single_node(
 
         n_comp_eff = min(n_comp_req, len(fcols))
         umap_neighbors = min(int(params.get("n_neighbors", 15)), max(2, len(work) - 1))
+        var_thresh = min(0.99, max(0.50, float(params.get("variance_threshold", 0.95))))
+        perp_eff = min(float(params.get("perplexity", 30)), max(2.0, float(len(work) - 1) / 3.0))
 
-        if algo == "pca":
-            model = PCA(n_components=n_comp_eff, random_state=42)
-            coords = model.fit_transform(X_in)
-            prefix = "PC"
-            var_info = [round(float(v * 100), 2) for v in model.explained_variance_ratio_]
-        elif algo == "truncated_svd":
-            model = TruncatedSVD(n_components=n_comp_eff, random_state=42)
-            coords = model.fit_transform(X_in)
-            prefix = "SVD"
-            var_info = [round(float(v * 100), 2) for v in model.explained_variance_ratio_]
-        elif algo == "umap":
-            import umap
-            mdist = float(params.get("min_dist", 0.5))
-            metric = str(params.get("metric", "manhattan"))
-            model = umap.UMAP(
-                n_neighbors=umap_neighbors,
-                n_components=n_comp_eff,
-                min_dist=mdist,
-                metric=metric,
-                random_state=42,
-            )
-            coords = model.fit_transform(X_in)
-            prefix = "UMAP"
-            var_info = []
-        elif algo == "lda":
-            if not color_col:
-                raise ValueError("Thuật toán LDA là giám sát (supervised) nên bắt buộc phải có cột Nhãn/Target.")
-            y_lbl = work[color_col].astype(str)
-            n_classes = int(y_lbl.nunique())
-            if n_classes < 2:
-                raise ValueError("LDA cần ít nhất 2 lớp phân biệt trong cột Target.")
-            n_comp_eff = min(n_comp_req, len(fcols), n_classes - 1)
-            if n_comp_req > n_comp_eff:
-                warnings.append(f"Chương 5 (Slide 71–72): LDA bị giới hạn số chiều k ≤ (c - 1) = {n_classes - 1}. Đã tự động chiếu xuống {n_comp_eff}D.")
-            model = LinearDiscriminantAnalysis(n_components=n_comp_eff)
-            coords = model.fit_transform(X_in, y_lbl)
-            prefix = "LD"
-            var_info = [round(float(v * 100), 2) for v in getattr(model, "explained_variance_ratio_", [])]
-        else:
-            raise ValueError(f"Thuật toán giảm chiều không hợp lệ: {algo}")
+        if algo == "pca_scree":
+            pca_full = PCA(random_state=42).fit(X_in)
+            cum_var = np.cumsum(pca_full.explained_variance_ratio_) * 100.0
+            k_thresholds = []
+            for thr in (0.80, 0.90, 0.95, 0.99):
+                hits = np.where(cum_var >= thr * 100.0 - 1e-9)[0]
+                k_thr = int(hits[0] + 1) if len(hits) > 0 else len(fcols)
+                k_thresholds.append({"threshold_pct": int(thr * 100), "k": k_thr, "actual_pct": round(float(cum_var[k_thr - 1]), 2)})
 
-        dim_names = [f"{prefix}{i+1}" for i in range(n_comp_eff)]
-        df_out = pd.DataFrame(coords, columns=dim_names, index=work.index)
-        color_capped = False
-        if color_col:
-            df_out[color_col] = work[color_col].astype(str).values
-            plot_df = df_out.copy()
-            plot_df[color_col], color_capped = _limit_top_categories(plot_df[color_col], 5)
-            hue_kw = {"hue": color_col, "palette": OKABE_ITO[: max(1, plot_df[color_col].nunique())]}
-        else:
-            plot_df = df_out
-            hue_kw = {}
+            hits_req = np.where(cum_var >= var_thresh * 100.0 - 1e-9)[0]
+            k_opt = int(hits_req[0] + 1) if len(hits_req) > 0 else len(fcols)
+            n_comp_eff = k_opt
+            coords = pca_full.transform(X_in)[:, :k_opt]
+            dim_names = [f"PC{i+1}" for i in range(k_opt)]
+            var_info = [round(float(v * 100), 2) for v in pca_full.explained_variance_ratio_[:k_opt]]
+            df_out = pd.DataFrame(coords, columns=dim_names, index=work.index)
+            if color_col:
+                df_out[color_col] = work[color_col].astype(str).values
 
-        if n_comp_eff == 1:
-            fig, ax = plt.subplots(figsize=(7.5, 4.4))
-            sbn.kdeplot(data=plot_df, x=dim_names[0], fill=True, alpha=0.4, ax=ax, **hue_kw)
-            ax.set_title(f"Giảm chiều {algo.upper()} (1D: {dim_names[0]})", fontweight="bold")
-            _apply_ch3_style(ax, "y")
+            points = np.insert(cum_var, 0, 0.0)
+            x_k = np.arange(len(points))
+            fig, ax = plt.subplots(figsize=(7.6, 4.5))
+            ax.plot(x_k, points, marker="o", color=OKABE_ITO[0], linewidth=2)
+            for xi, yi in zip(x_k, points):
+                ax.text(xi, yi + 1.8, f"{yi:.1f}%", ha="center", fontsize=8.2)
+            ax.axhline(var_thresh * 100.0, color="#dc2626", linestyle="--", label=f"Ngưỡng {var_thresh * 100:.0f}%")
+            ax.axvline(k_opt, color="#009E73", linestyle=":", linewidth=1.6, label=f"Chọn k = {k_opt}")
+            ax.set_ylim(0, 112)
+            ax.set_xlabel("Số thành phần chính (k)")
+            ax.set_ylabel("Phương sai tích lũy (%)")
+            ax.set_title("Chọn số chiều k tối ưu cho PCA (Scree & Tích lũy)", fontweight="bold")
+            ax.legend(frameon=False)
+            _apply_ch3_style(ax, "both")
             plt.tight_layout()
+
             ui = {
                 "kind": "dim_reduction_result",
                 "render_mode": "image",
                 "image_base64": _fig_to_base64(fig),
                 "explained_variance_pct": var_info,
+                "k_thresholds": k_thresholds,
+                "k_opt": k_opt,
                 "preview": _df_preview_payload(df_out, 8),
             }
-        elif n_comp_eff == 3:
-            c_arg = {"color": color_col, "color_discrete_sequence": OKABE_ITO} if color_col else {}
-            fig = px.scatter_3d(
-                plot_df,
-                x=dim_names[0],
-                y=dim_names[1],
-                z=dim_names[2],
-                title=f"Giảm chiều {algo.upper()} (3D)",
-                **c_arg,
-            )
-            fig.update_layout(height=480, margin=dict(l=10, r=10, t=45, b=10))
-            ui = {
-                "kind": "dim_reduction_result",
-                "render_mode": "plotly",
-                "plotly_json": json.loads(fig.to_json()),
-                "explained_variance_pct": var_info,
-                "preview": _df_preview_payload(df_out, 8),
+            profile_out = infer_column_profiles(df_out, target_col=color_col or None)
+            subtitle = f"PCA Scree → k={k_opt} ({sum(var_info):.1f}% var)"
+            code_ctx = {
+                "feature_cols": fcols,
+                "color_col": color_col,
+                "n_components_eff": k_opt,
+                "var_thresh": var_thresh,
+                "k_opt": k_opt,
             }
         else:
             if algo == "pca":
-                fig, axes = plt.subplots(1, 2, figsize=(11.4, 4.4))
-                bars = axes[0].bar(range(1, len(var_info) + 1), var_info, color=OKABE_ITO[0])
-                axes[0].bar_label(bars, fmt="%.1f%%", padding=3, fontsize=9)
-                axes[0].set_title(f"Phương sai giải thích (Tổng {sum(var_info):.1f}%)", fontweight="bold")
-                axes[0].set_xlabel("Thành phần chính")
-                axes[0].set_ylabel("% Phương sai")
-                axes[0].set_xticks(range(1, len(var_info) + 1))
-                _apply_ch3_style(axes[0], "y")
-
-                sbn.scatterplot(data=plot_df, x="PC1", y="PC2", alpha=0.82, ax=axes[1], **hue_kw)
-                axes[1].set_title("Không gian chiếu 2D PCA", fontweight="bold")
-                _apply_ch3_style(axes[1], "both")
-                plt.tight_layout()
+                model = PCA(n_components=n_comp_eff, random_state=42)
+                coords = model.fit_transform(X_in)
+                prefix = "PC"
+                var_info = [round(float(v * 100), 2) for v in model.explained_variance_ratio_]
+            elif algo == "truncated_svd":
+                model = TruncatedSVD(n_components=n_comp_eff, random_state=42)
+                coords = model.fit_transform(X_in)
+                prefix = "SVD"
+                var_info = [round(float(v * 100), 2) for v in model.explained_variance_ratio_]
+            elif algo == "umap":
+                import umap
+                mdist = float(params.get("min_dist", 0.5))
+                metric = str(params.get("metric", "manhattan"))
+                model = umap.UMAP(
+                    n_neighbors=umap_neighbors,
+                    n_components=n_comp_eff,
+                    min_dist=mdist,
+                    metric=metric,
+                    random_state=42,
+                )
+                coords = model.fit_transform(X_in)
+                prefix = "UMAP"
+                var_info = []
+            elif algo == "tsne":
+                model = TSNE(n_components=n_comp_eff, perplexity=perp_eff, random_state=42)
+                coords = model.fit_transform(X_in)
+                prefix = "tSNE"
+                var_info = []
+            elif algo == "lda":
+                if not color_col:
+                    raise ValueError("Thuật toán LDA là giám sát (supervised) nên bắt buộc phải có cột Nhãn/Target.")
+                y_lbl = work[color_col].astype(str)
+                n_classes = int(y_lbl.nunique())
+                if n_classes < 2:
+                    raise ValueError("LDA cần ít nhất 2 lớp phân biệt trong cột Target.")
+                n_comp_eff = min(n_comp_req, len(fcols), n_classes - 1)
+                if n_comp_req > n_comp_eff:
+                    warnings.append(f"Chương 5 (Slide 71–72): LDA bị giới hạn số chiều k ≤ (c - 1) = {n_classes - 1}. Đã tự động chiếu xuống {n_comp_eff}D.")
+                model = LinearDiscriminantAnalysis(n_components=n_comp_eff)
+                coords = model.fit_transform(X_in, y_lbl)
+                prefix = "LD"
+                var_info = [round(float(v * 100), 2) for v in getattr(model, "explained_variance_ratio_", [])]
             else:
-                fig, ax = plt.subplots(figsize=(7.2, 4.8))
-                sbn.scatterplot(data=plot_df, x=dim_names[0], y=dim_names[1], alpha=0.82, ax=ax, **hue_kw)
-                ax.set_title(f"Kết quả giảm chiều {algo.upper()} (2D)", fontweight="bold")
-                _apply_ch3_style(ax, "both")
+                raise ValueError(f"Thuật toán giảm chiều không hợp lệ: {algo}")
+
+            dim_names = [f"{prefix}{i+1}" for i in range(n_comp_eff)]
+            df_out = pd.DataFrame(coords, columns=dim_names, index=work.index)
+            color_capped = False
+            if color_col:
+                df_out[color_col] = work[color_col].astype(str).values
+                plot_df = df_out.copy()
+                plot_df[color_col], color_capped = _limit_top_categories(plot_df[color_col], 5)
+                hue_kw = {"hue": color_col, "palette": OKABE_ITO[: max(1, plot_df[color_col].nunique())]}
+            else:
+                plot_df = df_out
+                hue_kw = {}
+
+            if n_comp_eff == 1:
+                fig, ax = plt.subplots(figsize=(7.5, 4.4))
+                sbn.kdeplot(data=plot_df, x=dim_names[0], fill=True, alpha=0.4, ax=ax, **hue_kw)
+                ax.set_title(f"Giảm chiều {algo.upper()} (1D: {dim_names[0]})", fontweight="bold")
+                _apply_ch3_style(ax, "y")
                 plt.tight_layout()
+                ui = {
+                    "kind": "dim_reduction_result",
+                    "render_mode": "image",
+                    "image_base64": _fig_to_base64(fig),
+                    "explained_variance_pct": var_info,
+                    "preview": _df_preview_payload(df_out, 8),
+                }
+            elif n_comp_eff == 3:
+                c_arg = {"color": color_col, "color_discrete_sequence": OKABE_ITO} if color_col else {}
+                fig = px.scatter_3d(
+                    plot_df,
+                    x=dim_names[0],
+                    y=dim_names[1],
+                    z=dim_names[2],
+                    title=f"Giảm chiều {algo.upper()} (3D)",
+                    **c_arg,
+                )
+                fig.update_layout(height=480, margin=dict(l=10, r=10, t=45, b=10))
+                ui = {
+                    "kind": "dim_reduction_result",
+                    "render_mode": "plotly",
+                    "plotly_json": json.loads(fig.to_json()),
+                    "explained_variance_pct": var_info,
+                    "preview": _df_preview_payload(df_out, 8),
+                }
+            else:
+                if algo == "pca":
+                    fig, axes = plt.subplots(1, 2, figsize=(11.4, 4.4))
+                    bars = axes[0].bar(range(1, len(var_info) + 1), var_info, color=OKABE_ITO[0])
+                    axes[0].bar_label(bars, fmt="%.1f%%", padding=3, fontsize=9)
+                    axes[0].set_title(f"Phương sai giải thích (Tổng {sum(var_info):.1f}%)", fontweight="bold")
+                    axes[0].set_xlabel("Thành phần chính")
+                    axes[0].set_ylabel("% Phương sai")
+                    axes[0].set_xticks(range(1, len(var_info) + 1))
+                    _apply_ch3_style(axes[0], "y")
 
-            ui = {
-                "kind": "dim_reduction_result",
-                "render_mode": "image",
-                "image_base64": _fig_to_base64(fig),
-                "explained_variance_pct": var_info,
-                "preview": _df_preview_payload(df_out, 8),
+                    sbn.scatterplot(data=plot_df, x="PC1", y="PC2", alpha=0.82, ax=axes[1], **hue_kw)
+                    axes[1].set_title("Không gian chiếu 2D PCA", fontweight="bold")
+                    _apply_ch3_style(axes[1], "both")
+                    plt.tight_layout()
+                else:
+                    fig, ax = plt.subplots(figsize=(7.2, 4.8))
+                    sbn.scatterplot(data=plot_df, x=dim_names[0], y=dim_names[1], alpha=0.82, ax=ax, **hue_kw)
+                    ax.set_title(f"Kết quả giảm chiều {algo.upper()} (2D)", fontweight="bold")
+                    _apply_ch3_style(ax, "both")
+                    plt.tight_layout()
+
+                ui = {
+                    "kind": "dim_reduction_result",
+                    "render_mode": "image",
+                    "image_base64": _fig_to_base64(fig),
+                    "explained_variance_pct": var_info,
+                    "preview": _df_preview_payload(df_out, 8),
+                }
+
+            profile_out = infer_column_profiles(df_out, target_col=color_col or None)
+            subtitle = f"{algo.upper()} → {n_comp_eff}D" + (f" ({sum(var_info):.1f}% var)" if var_info else "")
+            code_ctx = {
+                "feature_cols": fcols,
+                "color_col": color_col,
+                "n_components_eff": n_comp_eff,
+                "umap_neighbors": umap_neighbors,
+                "tsne_perplexity": round(perp_eff, 1),
             }
-
-        profile_out = infer_column_profiles(df_out, target_col=color_col or None)
-        subtitle = f"{algo.upper()} → {n_comp_eff}D" + (f" ({sum(var_info):.1f}% var)" if var_info else "")
-        code_ctx = {
-            "feature_cols": fcols,
-            "color_col": color_col,
-            "n_components_eff": n_comp_eff,
-            "umap_neighbors": umap_neighbors,
-        }
 
     elif ntype == "clustering_viz":
         groups = get_columns_by_role_and_scale(profile_in)
@@ -1802,6 +2526,111 @@ def _execute_single_node(
         mode_short = {"kmeans_silhouette": "k-Means + Silhouette", "kmeans_scatter": "k-Means", "hac_dendrogram": "HAC Dendrogram", "elbow_silhouette_k": "Chọn k (Elbow/Sil)"}.get(viz_mode, viz_mode)
         subtitle = f"{mode_short} (k={k_eff}, Sil={sil_avg:.2f})"
         code_ctx = {"feature_cols": fcols, "k_eff": k_eff, "k_range": k_range}
+
+    elif ntype == "classifier_eval":
+        groups = get_columns_by_role_and_scale(profile_in)
+        model_type = str(params.get("model_type") or "knn")
+        target_col = params.get("target_col") if params.get("target_col") in df_in.columns else (profile_in.get("target_col") or _pick_default_cat(groups, profile_in, 0))
+        if not target_col or target_col not in df_in.columns:
+            raise ValueError("Phân lớp cần chọn 1 cột Nhãn/Target hợp lệ.")
+        fcols = [c for c in (params.get("feature_cols") or []) if c in df_in.columns and c != target_col and pd.api.types.is_numeric_dtype(df_in[c])]
+        if not fcols:
+            fcols = [c for c in groups["numeric_features"] if c != target_col] or [c for c in groups["numeric_all"] if c != target_col]
+        if not fcols:
+            raise ValueError("Phân lớp cần ít nhất 1 cột đặc trưng định lượng.")
+
+        work = df_in.dropna(subset=fcols + [target_col]).copy()
+        if len(work) < 10:
+            raise ValueError("Cần ít nhất 10 dòng hợp lệ sau khi bỏ Missing.")
+        y_lbl = work[target_col].astype(str)
+        if y_lbl.nunique() < 2:
+            raise ValueError("Cột Target phải có ít nhất 2 lớp khác nhau.")
+
+        test_size = min(0.45, max(0.1, float(params.get("test_size", 0.2))))
+        auto_std = bool(params.get("auto_standardize", True))
+        X_mat = work[fcols].to_numpy(dtype=float)
+        can_stratify = int(y_lbl.value_counts().min()) >= 2
+        X_tr, X_te, y_tr, y_te = train_test_split(
+            X_mat,
+            y_lbl,
+            test_size=test_size,
+            random_state=42,
+            stratify=y_lbl if can_stratify else None,
+        )
+        scaler = None
+        if auto_std:
+            scaler = StandardScaler()
+            X_tr = scaler.fit_transform(X_tr)
+            X_te = scaler.transform(X_te)
+
+        k_req = max(1, int(params.get("k_neighbors", 5)))
+        k_eff = min(k_req, len(X_tr))
+        if model_type == "knn":
+            clf = KNeighborsClassifier(n_neighbors=k_eff)
+        elif model_type == "logreg":
+            clf = LogisticRegression(max_iter=1000, random_state=42)
+        else:
+            clf = RandomForestClassifier(n_estimators=100, random_state=42)
+        clf.fit(X_tr, y_tr)
+        y_pred = clf.predict(X_te)
+
+        acc = round(float(accuracy_score(y_te, y_pred)), 4)
+        rep = classification_report(y_te, y_pred, output_dict=True, zero_division=0)
+        report_rows = []
+        for lbl_name, metrics in rep.items():
+            if isinstance(metrics, dict):
+                report_rows.append(
+                    {
+                        "label": str(lbl_name),
+                        "precision": round(float(metrics.get("precision", 0)), 3),
+                        "recall": round(float(metrics.get("recall", 0)), 3),
+                        "f1": round(float(metrics.get("f1-score", 0)), 3),
+                        "support": int(metrics.get("support", 0)),
+                    }
+                )
+
+        predicted_label = None
+        parsed_sample = None
+        raw_sample = str(params.get("new_sample") or "").strip()
+        if raw_sample:
+            try:
+                vals = [float(x.strip()) for x in raw_sample.split(",") if x.strip() != ""]
+                if len(vals) != len(fcols):
+                    warnings.append(f"Mẫu mới cần đúng {len(fcols)} giá trị tương ứng với {fcols}, nhưng nhận được {len(vals)} giá trị.")
+                else:
+                    parsed_sample = vals
+                    x_new = np.array([vals], dtype=float)
+                    if scaler is not None:
+                        x_new = scaler.transform(x_new)
+                    predicted_label = str(clf.predict(x_new)[0])
+            except ValueError:
+                warnings.append("Mẫu mới không hợp lệ. Hãy nhập các số cách nhau bằng dấu phẩy (vd: 6.4, 3.2, 5.3, 2.3).")
+
+        fig, ax = plt.subplots(figsize=(5.6, 4.5))
+        ConfusionMatrixDisplay.from_predictions(y_te, y_pred, cmap="Blues", ax=ax, colorbar=False)
+        ax.set_title(f"Confusion Matrix — {model_type.upper()} (Acc={acc:.2%})", fontweight="bold")
+        plt.tight_layout()
+
+        ui = {
+            "kind": "classifier_eval_result",
+            "render_mode": "image",
+            "image_base64": _fig_to_base64(fig),
+            "accuracy": acc,
+            "model_type": model_type,
+            "feature_cols": fcols,
+            "report_rows": report_rows,
+            "predicted_label": predicted_label,
+        }
+        subtitle = f"{model_type.upper()}: Acc = {acc:.1%}" + (f" | Pred: {predicted_label}" if predicted_label else "")
+        code_ctx = {
+            "target_col": target_col,
+            "feature_cols": fcols,
+            "test_size": test_size,
+            "k_eff": k_eff,
+            "can_stratify": can_stratify,
+            "parsed_sample": parsed_sample,
+        }
+        df_out, profile_out = df_in, profile_in
     else:
         raise ValueError(f"Loại widget không hợp lệ: {ntype}")
 
@@ -1836,6 +2665,7 @@ def execute_pipeline(
     var_counts: dict[str, int] = {}
     base_var_map = {
         "data_source": "df",
+        "filter_compute": "df_sub",
         "clean_missing": "df_clean",
         "outlier_handler": "df_outlier",
         "transform_scale": "df_scaled",
@@ -1848,7 +2678,7 @@ def execute_pipeline(
         base = base_var_map.get(ntype, "df")
         if ntype == "dim_reduction":
             algo = params.get("algorithm", "pca")
-            base = f"df_{'svd' if algo == 'truncated_svd' else algo}"
+            base = f"df_{'svd' if algo == 'truncated_svd' else ('pca' if algo == 'pca_scree' else algo)}"
         cnt = var_counts.get(base, 0) + 1
         var_counts[base] = cnt
         return base if cnt == 1 else f"{base}_{cnt}"
@@ -1889,7 +2719,7 @@ def execute_pipeline(
                 }
                 continue
             df_in, profile_in, in_var, parent_hash = runtime_state[pid]
-            if ntype in ("data_audit", "chart_advisor", "dist_chart", "amount_chart", "trend_chart", "corr_chart"):
+            if ntype in ("data_audit", "desc_stats", "chart_advisor", "dist_chart", "amount_chart", "trend_chart", "corr_chart", "classifier_eval"):
                 out_var = in_var
             else:
                 out_var = next_var(ntype, params)

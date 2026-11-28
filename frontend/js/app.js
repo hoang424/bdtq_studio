@@ -16,6 +16,82 @@ function showToast(msg, warn = false) {
 }
 
 const PRESETS = {
+  exam_population: {
+    nodes: [
+      { id: 'n_src', type: 'data_source', x: 40, y: 180, params: { source_type: 'sample', sample_id: 'population', sep_mode: 'tab', has_header: true, col_names: '', auto_strip_empty: false, target_col: 'country', scale_overrides: {} } },
+      { id: 'n_hist', type: 'filter_compute', x: 300, y: 80, params: { filter_col: 'year', filter_op: '<=', filter_val: '2026', filter_val2: '', math_op: 'none', calc_mode: 'none' } },
+      { id: 'n_fut', type: 'filter_compute', x: 300, y: 220, params: { filter_col: 'year', filter_op: '>', filter_val: '2026', filter_val2: '', math_op: 'none', calc_mode: 'none' } },
+      { id: 'n_line_past', type: 'trend_chart', x: 570, y: 40, params: { chart_type: 'line', x_col: 'year', y_cols: ['population'], title: 'Tăng trưởng dân số (1950–nay)', xlabel: 'Năm', ylabel: 'Dân số (triệu)', show_legend: true } },
+      { id: 'n_bins', type: 'dist_chart', x: 570, y: 155, params: { chart_type: 'multi_bins_hist', x_col: 'life_expectancy', bins_list: '5, 10, 20', title: 'Phân bố tuổi thọ theo bins 5, 10, 20', xlabel: 'Tuổi thọ', ylabel: 'Tần số' } },
+      { id: 'n_line_fut', type: 'trend_chart', x: 570, y: 270, params: { chart_type: 'line', x_col: 'year', y_cols: ['population'], title: 'Dự báo dân số (nay–2100)', xlabel: 'Năm', ylabel: 'Dân số (triệu)', show_legend: true } },
+      { id: 'n_mbox', type: 'dist_chart', x: 300, y: 350, params: { chart_type: 'multi_boxplot', x_col: 'income', multi_cols: ['population', 'income', 'life_expectancy'], title: 'Quét ngoại lai Boxplot nhiều cột' } },
+    ],
+    edges: [
+      { id: 'e1', source: 'n_src', target: 'n_hist' },
+      { id: 'e2', source: 'n_src', target: 'n_fut' },
+      { id: 'e3', source: 'n_hist', target: 'n_line_past' },
+      { id: 'e4', source: 'n_hist', target: 'n_bins' },
+      { id: 'e5', source: 'n_fut', target: 'n_line_fut' },
+      { id: 'e6', source: 'n_src', target: 'n_mbox' },
+    ],
+    selectedId: 'n_bins',
+  },
+  exam_insurance: {
+    nodes: [
+      { id: 'n_src', type: 'data_source', x: 50, y: 160, params: { source_type: 'sample', sample_id: 'insurance', sep_mode: 'tab', has_header: true, col_names: '', target_col: 'smoker', scale_overrides: {} } },
+      { id: 'n_pie', type: 'amount_chart', x: 330, y: 80, params: { chart_type: 'pie', cat_col: 'sex', val_col: 'charges', agg_func: 'sum', stat_mode: 'pct_total', title: 'Tỷ lệ % chi trả bảo hiểm theo giới tính' } },
+      { id: 'n_rel', type: 'corr_chart', x: 330, y: 240, params: { chart_type: 'scatter', x_col: 'age', y_col: 'charges', hue_col: 'smoker', alpha: 0.78, title: 'Phân phối chi trả bảo hiểm theo độ tuổi', xlabel: 'Tuổi', ylabel: 'Chi trả (charges)' } },
+    ],
+    edges: [
+      { id: 'e1', source: 'n_src', target: 'n_pie' },
+      { id: 'e2', source: 'n_src', target: 'n_rel' },
+    ],
+    selectedId: 'n_pie',
+  },
+  exam_titanic_ktgk: {
+    nodes: [
+      { id: 'n_src', type: 'data_source', x: 40, y: 170, params: { source_type: 'sample', sample_id: 'titanic', sep_mode: 'comma', has_header: true, target_col: 'survived', scale_overrides: {} } },
+      { id: 'n_bin', type: 'transform_scale', x: 290, y: 170, params: { log_cols: [], bin_col: 'age', bin_method: 'quantile', n_bins: 3, scale_method: 'none', scale_cols: [] } },
+      { id: 'n_cnt', type: 'amount_chart', x: 560, y: 55, params: { chart_type: 'grouped_bar', cat_col: 'sex', subcat_col: 'survived', facet_col: 'pclass', stat_mode: 'raw', title: 'Số lượng sống sót theo Sex, Survived & Pclass' } },
+      { id: 'n_pct', type: 'amount_chart', x: 560, y: 185, params: { chart_type: 'stacked_bar', cat_col: 'age_bin', subcat_col: 'alive', facet_col: 'sex', stat_mode: 'pct_group', title: 'Tỷ lệ % còn sống theo Nhóm tuổi & Giới tính' } },
+      { id: 'n_fare', type: 'dist_chart', x: 560, y: 315, params: { chart_type: 'boxplot', x_col: 'fare', group_col: 'embark_town', title: 'Giá vé (fare) theo cảng lên tàu (embark_town)', xlabel: 'Cảng lên tàu', ylabel: 'Giá vé' } },
+    ],
+    edges: [
+      { id: 'e1', source: 'n_src', target: 'n_bin' },
+      { id: 'e2', source: 'n_bin', target: 'n_cnt' },
+      { id: 'e3', source: 'n_bin', target: 'n_pct' },
+      { id: 'e4', source: 'n_bin', target: 'n_fare' },
+    ],
+    selectedId: 'n_pct',
+  },
+  exam_bt1_3sigma: {
+    nodes: [
+      { id: 'n_src', type: 'data_source', x: 50, y: 165, params: { source_type: 'sample', sample_id: 'dem_xe', sep_mode: 'whitespace', has_header: false, col_names: 'so_xe', target_col: '', scale_overrides: {} } },
+      { id: 'n_stat', type: 'desc_stats', x: 320, y: 65, params: { columns: ['so_xe'] } },
+      { id: 'n_out', type: 'outlier_handler', x: 320, y: 185, params: { columns: ['so_xe'], method: 'detect_3sigma', sigma_k: 3.0 } },
+      { id: 'n_hist', type: 'dist_chart', x: 590, y: 185, params: { chart_type: 'histogram', x_col: 'so_xe', bins: 15, title: 'Histogram & KDE lưu lượng xe (Dem_xe.txt)', xlabel: 'Số xe / 20 phút', ylabel: 'Tần số' } },
+    ],
+    edges: [
+      { id: 'e1', source: 'n_src', target: 'n_stat' },
+      { id: 'e2', source: 'n_src', target: 'n_out' },
+      { id: 'e3', source: 'n_out', target: 'n_hist' },
+    ],
+    selectedId: 'n_stat',
+  },
+  exam_pca_eval: {
+    nodes: [
+      { id: 'n_src', type: 'data_source', x: 40, y: 170, params: { source_type: 'sample', sample_id: 'iris', auto_strip_empty: true, target_col: 'species', scale_overrides: {} } },
+      { id: 'n_scree', type: 'dim_reduction', x: 300, y: 80, params: { algorithm: 'pca_scree', variance_threshold: 0.95, auto_standardize: true, color_col: 'species' } },
+      { id: 'n_knn', type: 'classifier_eval', x: 570, y: 80, params: { model_type: 'knn', target_col: 'species', k_neighbors: 5, test_size: 0.2, auto_standardize: true, new_sample: '' } },
+      { id: 'n_knn_raw', type: 'classifier_eval', x: 300, y: 260, params: { model_type: 'knn', target_col: 'species', k_neighbors: 5, test_size: 0.2, auto_standardize: true, new_sample: '6.4, 3.2, 5.3, 2.3' } },
+    ],
+    edges: [
+      { id: 'e1', source: 'n_src', target: 'n_scree' },
+      { id: 'e2', source: 'n_scree', target: 'n_knn' },
+      { id: 'e3', source: 'n_src', target: 'n_knn_raw' },
+    ],
+    selectedId: 'n_scree',
+  },
   titanic_audit: {
     nodes: [
       { id: 'n_src', type: 'data_source', x: 60, y: 150, params: { source_type: 'sample', sample_id: 'titanic', auto_strip_empty: false, target_col: 'survived', scale_overrides: {} } },
@@ -320,6 +396,18 @@ async function init() {
       if (node.type === 'data_source' && (key === 'sample_id' || key === 'source_type')) {
         delete node.params.target_col;
         node.params.scale_overrides = {};
+        if (key === 'sample_id') {
+          const meta = inspector.samples.find((s) => s.id === val);
+          if (meta) {
+            node.params.sep_mode = meta.default_sep || 'auto';
+            node.params.has_header = meta.default_has_header !== false;
+            node.params.col_names = meta.default_col_names || '';
+          }
+        } else if (key === 'source_type' && val === 'upload') {
+          node.params.sep_mode = 'auto';
+          node.params.has_header = true;
+          node.params.col_names = '';
+        }
       }
       runWorkflow();
     },

@@ -57,8 +57,8 @@ async def api_upload(file: UploadFile = File(...)) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Tên file không hợp lệ.")
     safe_name = sanitize_filename(file.filename)
     ext = Path(safe_name).suffix.lower()
-    if ext not in (".csv", ".tsv", ".xlsx", ".xls"):
-        raise HTTPException(status_code=400, detail="Chỉ hỗ trợ định dạng .csv, .tsv, .xlsx hoặc .xls.")
+    if ext not in (".csv", ".tsv", ".txt", ".xlsx", ".xls"):
+        raise HTTPException(status_code=400, detail="Chỉ hỗ trợ định dạng .csv, .tsv, .txt, .xlsx hoặc .xls.")
     dest = UPLOADS_DIR / safe_name
     content = await file.read()
     dest.write_bytes(content)
