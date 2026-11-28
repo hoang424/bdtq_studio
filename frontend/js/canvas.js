@@ -1,4 +1,4 @@
-import { WIDGET_META_MAP } from './widgets_meta.js?v=6';
+import { WIDGET_META_MAP } from './widgets_meta.js?v=7';
 
 export class NodeCanvas {
   constructor(callbacks) {

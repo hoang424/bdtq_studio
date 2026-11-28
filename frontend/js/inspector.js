@@ -1,4 +1,4 @@
-import { WIDGET_META_MAP } from './widgets_meta.js?v=6';
+import { WIDGET_META_MAP } from './widgets_meta.js?v=7';
 
 const SCALE_OPTIONS = [
   ['nominal', 'Định danh (Nominal)'],
@@ -87,6 +87,7 @@ export class InspectorPanel {
 
   _renderParamsForm(node, nodeResult) {
     const p = node.params || {};
+    const rp = nodeResult?.resolved_params || {};
     const allCols = nodeResult?.available_columns || [];
     const colProfiles = nodeResult?.column_profiles || [];
     const numCols = colProfiles.filter((c) => c.scale === 'numerical_continuous' || c.scale === 'numerical_discrete').map((c) => c.name);
@@ -590,20 +591,24 @@ export class InspectorPanel {
       `;
     } else if (node.type === 'trend_chart') {
       const ctype = p.chart_type || 'line';
-      const xp = colProfiles.find((c) => c.name === (p.x_col || '')) || {};
+      const curX = p.x_col === '__index__' ? '__index__' : (p.x_col || rp.x_col || '');
+      const curYCols = (p.y_cols && p.y_cols.length) ? p.y_cols : (rp.y_cols || []);
+      const curGrp = p.group_col !== undefined ? p.group_col : '';
+      const effGrp = rp.group_col || '';
+      const xp = colProfiles.find((c) => c.name === (curX === '__index__' ? '' : curX)) || {};
       const nRowsEst = Math.max(0, ...colProfiles.map((c) => c.n_valid || 0));
-      const ySelCount = (p.y_cols && p.y_cols.length) ? p.y_cols.length : Math.min(3, numCols.length);
-      const trendHint = `Trục X "${p.x_col || 'Index'}" (${xp.scale || 'thứ tự dòng'}), đang chọn ${ySelCount} biến Y trong tổng ${numCols.length} biến số.`;
+      const ySelCount = curYCols.length || Math.min(3, numCols.length);
+      const trendHint = `Trục X "${curX === '__index__' ? 'Index' : (curX || 'Index')}" (${xp.scale || 'thứ tự dòng'})${effGrp ? `, tách đường theo "${effGrp}"` : ''}, đang chọn ${ySelCount} biến Y.`;
       const trendGroups = [
         {
           title: 'Biểu đồ chính (Nhóm 2. Xu hướng)',
           items: [
             { id: 'line', label: 'Line graph', desc: 'Xu hướng tăng/giảm rõ nét & chính xác nhất', fit: true },
             { id: 'area_overlap', label: 'Area graph', desc: 'Nhấn mạnh độ lớn vùng dưới đường (≤ 3 chuỗi)', fit: ySelCount >= 1 && ySelCount <= 3 },
-            { id: 'area_stacked', label: 'Stacked area', desc: 'Tổng tích lũy & phần đóng góp theo thời gian', fit: ySelCount >= 2 },
-            { id: 'stream_wiggle', label: 'Stream graph', desc: 'Dòng chảy tương đối khi có ≥ 3 chuỗi thời gian', fit: ySelCount >= 3 },
+            { id: 'area_stacked', label: 'Stacked area', desc: 'Tổng tích lũy & phần đóng góp theo thời gian', fit: ySelCount >= 2 || Boolean(effGrp) },
+            { id: 'stream_wiggle', label: 'Stream graph', desc: 'Dòng chảy tương đối khi có ≥ 3 chuỗi thời gian', fit: ySelCount >= 3 || Boolean(effGrp) },
             { id: 'spiral', label: 'Spiral plot', desc: 'Chuỗi xoắn ốc cực tốt cho dữ liệu chu kỳ dài', fit: nRowsEst >= 20 },
-            { id: 'slopegraph', label: 'Slopegraph', desc: 'Độ dốc thay đổi giữa 2 mốc thời gian / 2 biến', fit: (Boolean(p.x_col) && catCols.length >= 1) || numCols.length >= 2 },
+            { id: 'slopegraph', label: 'Slopegraph', desc: 'Độ dốc thay đổi giữa 2 mốc thời gian / 2 biến', fit: (Boolean(curX) && catCols.length >= 1) || numCols.length >= 2 },
           ],
         },
         {
@@ -614,33 +619,73 @@ export class InspectorPanel {
           ],
         },
       ];
+      const trendXOpts = `
+        <option value="" ${!p.x_col && !rp.x_col ? 'selected' : ''}>-- Tự động chọn cột thời gian --</option>
+        <option value="__index__" ${curX === '__index__' ? 'selected' : ''}>-- Chỉ số dòng (Index) --</option>
+        ${colOpts(usableCols, curX === '__index__' ? '' : curX)}
+      `;
+      const trendGrpOpts = `
+        <option value="" ${curGrp === '' ? 'selected' : ''}>-- Tự động tách nhóm${effGrp ? ` (${esc(effGrp)})` : ''} --</option>
+        <option value="__none__" ${curGrp === '__none__' ? 'selected' : ''}>-- Gộp chung theo X (Không tách) --</option>
+        ${colOpts(catCols, curGrp === '__none__' ? '' : curGrp)}
+      `;
       html += `
         ${buildCategorizedPicker('Nhóm 2. Xu hướng (Trend) — Sự thay đổi theo thời gian hoặc thứ tự', ctype, trendGroups, trendHint)}
         ${ctype === 'slopegraph' ? `
           <div class="form-field">
             <label>Trục thứ tự / Thời gian (X)</label>
-            <select data-param="x_col">${colOpts(usableCols, p.x_col || '', true, '-- Dùng 2 biến Y hoặc nửa đầu/cuối --')}</select>
+            <select data-param="x_col">${colOpts(usableCols, curX === '__index__' ? '' : curX, true, '-- Dùng 2 biến Y hoặc nửa đầu/cuối --')}</select>
           </div>
           <div class="form-field">
             <label>Phân nhóm đường (Group)</label>
-            <select data-param="group_col">${colOpts(catCols, p.group_col || '', true)}</select>
+            <select data-param="group_col">${colOpts(catCols, (curGrp === '__none__' ? '' : (curGrp || effGrp)), true)}</select>
+          </div>
+        ` : ctype.startsWith('radar') ? `
+          <div class="form-field">
+            <label>Phân nhóm đa giác (Group)</label>
+            <select data-param="group_col">${colOpts(catCols, curGrp === '__none__' ? '' : curGrp, true)}</select>
+          </div>
+        ` : ctype === 'spiral' ? `
+          <div class="form-field">
+            <label>Trục thứ tự / Thời gian (X)</label>
+            <select data-param="x_col">${trendXOpts}</select>
+          </div>
+          <div class="form-field">
+            <label>Hàm gộp khi trùng X</label>
+            <select data-param="agg_func">
+              <option value="mean" ${(p.agg_func || 'mean') === 'mean' ? 'selected' : ''}>Mean (Trung bình)</option>
+              <option value="sum" ${p.agg_func === 'sum' ? 'selected' : ''}>Sum (Tổng)</option>
+              <option value="median" ${p.agg_func === 'median' ? 'selected' : ''}>Median (Trung vị)</option>
+            </select>
           </div>
         ` : `
           <div class="form-field">
-            <label>Trục X (hoặc Nhóm cho Radar)</label>
-            ${ctype.startsWith('radar')
-              ? `<select data-param="group_col">${colOpts(catCols, p.group_col || '', true)}</select>`
-              : `<select data-param="x_col">${colOpts(usableCols, p.x_col || '', true, '-- Chỉ số dòng (Index) --')}</select>`
-            }
+            <label>Trục thời gian / thứ tự (X)</label>
+            <select data-param="x_col">${trendXOpts}</select>
+          </div>
+          <div class="form-field">
+            <label>Phân nhóm đường (Group / Hue)</label>
+            <select data-param="group_col">${trendGrpOpts}</select>
+          </div>
+          <div class="form-field">
+            <label>Hàm gộp khi trùng X</label>
+            <select data-param="agg_func">
+              <option value="mean" ${(p.agg_func || 'mean') === 'mean' ? 'selected' : ''}>Mean (Trung bình)</option>
+              <option value="sum" ${p.agg_func === 'sum' ? 'selected' : ''}>Sum (Tổng)</option>
+              <option value="median" ${p.agg_func === 'median' ? 'selected' : ''}>Median (Trung vị)</option>
+            </select>
           </div>
           <div class="form-field">
             <label>Làm trơn SMA (cửa sổ trượt, 0 = tắt)</label>
             <input type="number" min="0" max="50" data-param="smooth_window" value="${p.smooth_window ?? 0}" />
           </div>
+          <div class="form-field full">
+            <label class="checkbox-row"><input type="checkbox" data-param="limit_colors" ${p.limit_colors !== false ? 'checked' : ''} /><span>Giới hạn ≤ 5 đường / nhóm (Ch3)</span></label>
+          </div>
         `}
         <div class="form-field full">
           <label>Các biến định lượng (Y / các trục)</label>
-          ${multiPills('y_cols', numCols, p.y_cols)}
+          ${multiPills('y_cols', numCols, curYCols)}
         </div>
         ${axisLabelsFields(p)}
       `;
@@ -688,6 +733,11 @@ export class InspectorPanel {
             <div class="form-field">
               <label>Độ đậm Alpha</label>
               <input type="number" min="0.1" max="1" step="0.05" data-param="alpha" value="${p.alpha ?? 0.75}" />
+            </div>
+          ` : ctype === 'parallel_coords' ? `
+            <div class="form-field">
+              <label>Tỷ lệ trục</label>
+              <label class="checkbox-row"><input type="checkbox" data-param="normalize_axes" ${p.normalize_axes !== false ? 'checked' : ''} /><span>Chuẩn hóa các trục về [0, 1] (Min-Max)</span></label>
             </div>
           ` : ''}
           <div class="form-field full">

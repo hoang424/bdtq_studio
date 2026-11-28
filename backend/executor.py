@@ -159,7 +159,10 @@ def _pick_default_num(groups: dict[str, list[str]], idx: int = 0) -> str:
     pool = groups["numeric_features"] or groups["numeric_all"]
     if not pool:
         return ""
-    return pool[min(idx, len(pool) - 1)]
+    skip = {"year", "nam", "năm", "lat", "latitude", "vi_do", "lon", "lng", "longitude", "kinh_do"}
+    preferred = [c for c in pool if c.lower() not in skip]
+    eff = preferred or pool
+    return eff[min(idx, len(eff) - 1)]
 
 
 def _pick_default_cat(groups: dict[str, list[str]], profile: dict[str, Any], idx: int = 0) -> str:
@@ -416,6 +419,8 @@ def _build_node_code(
             lines.append("fig, axes = plt.subplots(1, len(bins_list), figsize=(4.4 * len(bins_list), 4.2))")
             lines.append("for ax, b in zip(axes, bins_list):")
             lines.append(f"    sbn.histplot(data={in_var}, x='{x_col}', bins=b, kde=True, color='#0072B2', alpha=0.65, ax=ax)")
+            if log_scale:
+                lines.append("    ax.set_xscale('log')")
             lines.append("    ax.set_title(f'Bins = {b}', fontweight='bold')")
             _append_axis_labels_code(lines, xlabel, ylabel, True, "ax")
             if xlabel:
@@ -435,7 +440,12 @@ def _build_node_code(
             lines.append("fig, axes = plt.subplots(1, len(cols), figsize=(max(7.5, 2.7 * len(cols)), 4.4))")
             lines.append("axes = [axes] if len(cols) == 1 else list(axes)")
             lines.append("for i, (ax, c) in enumerate(zip(axes, cols)):")
-            lines.append(f"    sbn.boxplot(y={in_var}[c].dropna(), color=OKABE_ITO[i % len(OKABE_ITO)], ax=ax)")
+            if log_scale:
+                lines.append(f"    s_c = {in_var}[c][{in_var}[c] > 0].dropna()")
+                lines.append("    sbn.boxplot(y=s_c, color=OKABE_ITO[i % len(OKABE_ITO)], ax=ax)")
+                lines.append("    ax.set_yscale('log')")
+            else:
+                lines.append(f"    sbn.boxplot(y={in_var}[c].dropna(), color=OKABE_ITO[i % len(OKABE_ITO)], ax=ax)")
             lines.append("    ax.set_title(c, fontweight='bold')")
             lines.append("    sbn.despine(ax=ax)")
             lines.append(f"    q1, q3 = {in_var}[c].quantile([0.25, 0.75]); iqr = q3 - q1")
@@ -576,12 +586,23 @@ def _build_node_code(
             lines.append(f"agg2 = agg2[agg2['{cat_col}'].isin(outer.index)].copy()")
             lines.append(f"agg2['_ord'] = agg2['{cat_col}'].map({{k: i for i, k in enumerate(outer.index)}})")
             lines.append("agg2 = agg2.sort_values(['_ord', '_v'], ascending=[True, False])")
+            lines.append("total_v = max(float(agg2['_v'].sum()), 1.0)")
+            lines.append(f"outer_labels = [str(l) if v / total_v >= 0.035 else '' for l, v in zip(agg2['{subcat_col}'], agg2['_v'])]")
             lines.append("fig, ax = plt.subplots(figsize=(6.8, 5.4))")
             lines.append("inner_colors = OKABE_ITO[:len(outer)]")
             lines.append("cmap_map = {k: inner_colors[i] for i, k in enumerate(outer.index)}")
             lines.append(f"outer_colors = [plt.matplotlib.colors.to_rgba(cmap_map[k], 0.72) for k in agg2['{cat_col}']]")
             lines.append("ax.pie(outer.values, radius=0.66, labels=outer.index, autopct='%.1f%%', pctdistance=0.52, colors=inner_colors, wedgeprops=dict(width=0.28, edgecolor='white'))")
-            lines.append(f"ax.pie(agg2['_v'].values, radius=1.0, labels=agg2['{subcat_col}'].astype(str), colors=outer_colors, wedgeprops=dict(width=0.30, edgecolor='white'), textprops={{'fontsize': 8}})")
+            lines.append("ax.pie(agg2['_v'].values, radius=1.0, labels=outer_labels, colors=outer_colors, wedgeprops=dict(width=0.30, edgecolor='white'), textprops={'fontsize': 8})")
+            lines.append(f"ax.set_title({repr(title)}, fontweight='bold')")
+            lines.append("plt.tight_layout()")
+            lines.append("plt.show()")
+        elif ctype == "nested_pies":
+            imports.update({"plt", "pd"})
+            needs_okabe = True
+            lines.append(f"agg_s = {in_var}['{cat_col}'].fillna('NA').astype(str).value_counts().head(5)")
+            lines.append("fig, ax = plt.subplots(figsize=(6.4, 5.2))")
+            lines.append("ax.pie(agg_s.values, labels=agg_s.index, autopct='%.1f%%', colors=OKABE_ITO[:len(agg_s)], wedgeprops=dict(width=0.42, edgecolor='white'))")
             lines.append(f"ax.set_title({repr(title)}, fontweight='bold')")
             lines.append("plt.tight_layout()")
             lines.append("plt.show()")
@@ -636,7 +657,10 @@ def _build_node_code(
             lines.append(f"    sub = {in_var}[{in_var}['{facet_col}'].astype(str) == str(fv)]")
             if subcat_col or ctype in ("grouped_bar", "stacked_bar"):
                 sc_eff = subcat_col or cat_col
-                lines.append(f"    ct = pd.crosstab(sub['{cat_col}'].fillna('NA'), sub['{sc_eff}'].fillna('NA'))")
+                if val_col and agg_func != "count":
+                    lines.append(f"    ct = sub.pivot_table(index='{cat_col}', columns='{sc_eff}', values='{val_col}', aggfunc='{agg_func}', fill_value=0)")
+                else:
+                    lines.append(f"    ct = pd.crosstab(sub['{cat_col}'].fillna('NA'), sub['{sc_eff}'].fillna('NA'))")
                 if stat_mode == "pct_group":
                     lines.append("    ct = ct.div(ct.sum(axis=1), axis=0) * 100")
                 elif stat_mode == "pct_total":
@@ -645,7 +669,10 @@ def _build_node_code(
                 kind = "barh" if ctype == "bar_h" else "bar"
                 lines.append(f"    ct.plot(kind='{kind}', stacked={stacked}, color=OKABE_ITO[:ct.shape[1]], ax=ax)")
             else:
-                lines.append(f"    s_val = sub['{cat_col}'].fillna('NA').astype(str).value_counts()")
+                if val_col and agg_func != "count":
+                    lines.append(f"    s_val = sub.groupby('{cat_col}')['{val_col}'].{agg_func}().sort_values(ascending=False)")
+                else:
+                    lines.append(f"    s_val = sub['{cat_col}'].fillna('NA').astype(str).value_counts()")
                 if stat_mode != "raw":
                     lines.append("    s_val = s_val / s_val.sum() * 100")
                 lines.append("    ax.bar(s_val.index, s_val.values, color=OKABE_ITO[0])")
@@ -657,9 +684,12 @@ def _build_node_code(
         else:
             imports.update({"plt", "sbn"})
             needs_okabe = True
-            default_val_lbl = "Tỷ lệ (%)" if stat_mode != "raw" else "Số lượng"
+            default_val_lbl = "Tỷ lệ (%)" if stat_mode != "raw" else (f"{val_col} ({agg_func})" if val_col and agg_func != "count" else "Số lượng")
             if ctype in ("grouped_bar", "stacked_bar") and subcat_col:
-                lines.append(f"ct = pd.crosstab({in_var}['{cat_col}'].fillna('NA'), {in_var}['{subcat_col}'].fillna('NA'))")
+                if val_col and agg_func != "count":
+                    lines.append(f"ct = {in_var}.pivot_table(index='{cat_col}', columns='{subcat_col}', values='{val_col}', aggfunc='{agg_func}', fill_value=0)")
+                else:
+                    lines.append(f"ct = pd.crosstab({in_var}['{cat_col}'].fillna('NA'), {in_var}['{subcat_col}'].fillna('NA'))")
                 if context.get("cat_capped"):
                     lines.append("ct = ct.loc[ct.sum(axis=1).nlargest(5).index]")
                 if stat_mode == "pct_group":
@@ -792,7 +822,11 @@ def _build_node_code(
         elif ctype == "spiral":
             imports.update({"plt", "np"})
             y0 = y_cols[0]
-            lines.append(f"plot_df = {in_var}.sort_values('{x_col}') if '{x_col}' in {in_var}.columns else {in_var}")
+            agg_fn = context.get("agg_func", "mean")
+            if x_col and context.get("x_duplicated"):
+                lines.append(f"plot_df = {in_var}.groupby('{x_col}', as_index=False)['{y0}'].agg('{agg_fn}').sort_values('{x_col}')")
+            else:
+                lines.append(f"plot_df = {in_var}.sort_values('{x_col}') if '{x_col}' in {in_var}.columns else {in_var}")
             lines.append(f"vals = pd.to_numeric(plot_df['{y0}'], errors='coerce').dropna().to_numpy(dtype=float)")
             lines.append("turns = max(2, min(6, max(2, len(vals) // 14)))")
             lines.append("theta = np.linspace(0, 2 * np.pi * turns, len(vals), endpoint=False)")
@@ -855,26 +889,63 @@ def _build_node_code(
         else:
             imports.update({"plt", "sbn"})
             needs_okabe = True
+            agg_fn = context.get("agg_func", "mean")
             lines.append("fig, ax = plt.subplots(figsize=(8.5, 4.6))")
-            x_expr = f"plot_df['{x_col}']" if x_col else "plot_df.index"
-            lines.append(f"plot_df = {in_var}.sort_values('{x_col}') if '{x_col}' in {in_var}.columns else {in_var}")
-            if ctype == "line":
-                for i, yc in enumerate(y_cols[:5]):
-                    lines.append(f"ax.plot({x_expr}, plot_df['{yc}'], color=OKABE_ITO[{i}], linewidth=2, label='{yc}')")
+            if group_col:
+                y0 = y_cols[0]
+                if context.get("group_capped"):
+                    lines.append(f"plot_df = {in_var}.copy()")
+                    lines.append(f"top_g = plot_df['{group_col}'].value_counts().nlargest(4).index")
+                    lines.append(f"plot_df['{group_col}'] = plot_df['{group_col}'].astype(str).where(plot_df['{group_col}'].isin(top_g), 'Khác')")
+                else:
+                    lines.append(f"plot_df = {in_var}.copy()")
+                if x_col:
+                    lines.append(f"pv = plot_df.pivot_table(index='{x_col}', columns='{group_col}', values='{y0}', aggfunc='{agg_fn}').sort_index()")
+                else:
+                    lines.append(f"pv = plot_df.pivot_table(index=plot_df.index, columns='{group_col}', values='{y0}', aggfunc='{agg_fn}').sort_index()")
+                if ctype == "line":
+                    lines.append("mk = 'o' if len(pv) <= 25 else None")
+                    lines.append("for i, col in enumerate(pv.columns[:5]):")
+                    lines.append("    lines_c = OKABE_ITO[i % len(OKABE_ITO)]")
+                    lines.append("    ax.plot(pv.index, pv[col], color=lines_c, linewidth=2, marker=mk, markersize=4, label=str(col))")
                     if smooth_window > 1:
-                        lines.append(f"ax.plot({x_expr}, plot_df['{yc}'].rolling({smooth_window}).mean(), linestyle='--', color=OKABE_ITO[{i}], alpha=0.7, label='{yc} (SMA-{smooth_window})')")
-            elif ctype == "area_overlap":
-                for i, yc in enumerate(y_cols[:5]):
-                    lines.append(f"ax.plot({x_expr}, plot_df['{yc}'], color=OKABE_ITO[{i}], linewidth=1.5, label='{yc}')")
-                    lines.append(f"ax.fill_between({x_expr}, plot_df['{yc}'], color=OKABE_ITO[{i}], alpha=0.25)")
+                        lines.append(f"    ax.plot(pv.index, pv[col].rolling({smooth_window}).mean(), linestyle='--', color=lines_c, alpha=0.65, label=f'{{col}} (SMA-{smooth_window})')")
+                elif ctype == "area_overlap":
+                    lines.append("for i, col in enumerate(pv.columns[:5]):")
+                    lines.append("    c = OKABE_ITO[i % len(OKABE_ITO)]")
+                    lines.append("    ax.plot(pv.index, pv[col], color=c, linewidth=1.6, label=str(col))")
+                    lines.append("    ax.fill_between(pv.index, pv[col], color=c, alpha=0.22)")
+                else:
+                    baseline = "wiggle" if ctype == "stream_wiggle" else "zero"
+                    lines.append("pv_fill = pv.iloc[:, :5].fillna(0)")
+                    lines.append("ys = [pv_fill[c] for c in pv_fill.columns]")
+                    lines.append(f"ax.stackplot(pv_fill.index, *ys, labels=[str(c) for c in pv_fill.columns], colors=OKABE_ITO[:len(pv_fill.columns)], alpha=0.82, baseline='{baseline}')")
+                default_ylbl = y0
             else:
-                baseline = "wiggle" if ctype == "stream_wiggle" else "zero"
-                ys_expr = ", ".join([f"plot_df['{yc}'].fillna(0)" for yc in y_cols[:5]])
-                lines.append(f"ax.stackplot({x_expr}, {ys_expr}, labels={y_cols[:5]}, colors=OKABE_ITO[:{len(y_cols[:5])}], alpha=0.82, baseline='{baseline}')")
+                x_expr = f"plot_df['{x_col}']" if x_col else "plot_df.index"
+                if x_col and context.get("x_duplicated"):
+                    lines.append(f"plot_df = {in_var}.groupby('{x_col}', as_index=False)[{y_cols[:5]}].agg('{agg_fn}').sort_values('{x_col}')")
+                else:
+                    lines.append(f"plot_df = {in_var}.sort_values('{x_col}') if '{x_col}' in {in_var}.columns else {in_var}")
+                if ctype == "line":
+                    lines.append("mk = 'o' if len(plot_df) <= 25 else None")
+                    for i, yc in enumerate(y_cols[:5]):
+                        lines.append(f"ax.plot({x_expr}, plot_df['{yc}'], color=OKABE_ITO[{i}], linewidth=2, marker=mk, markersize=4, label='{yc}')")
+                        if smooth_window > 1:
+                            lines.append(f"ax.plot({x_expr}, plot_df['{yc}'].rolling({smooth_window}).mean(), linestyle='--', color=OKABE_ITO[{i}], alpha=0.7, label='{yc} (SMA-{smooth_window})')")
+                elif ctype == "area_overlap":
+                    for i, yc in enumerate(y_cols[:5]):
+                        lines.append(f"ax.plot({x_expr}, plot_df['{yc}'], color=OKABE_ITO[{i}], linewidth=1.5, label='{yc}')")
+                        lines.append(f"ax.fill_between({x_expr}, plot_df['{yc}'], color=OKABE_ITO[{i}], alpha=0.25)")
+                else:
+                    baseline = "wiggle" if ctype == "stream_wiggle" else "zero"
+                    ys_expr = ", ".join([f"plot_df['{yc}'].fillna(0)" for yc in y_cols[:5]])
+                    lines.append(f"ax.stackplot({x_expr}, {ys_expr}, labels={y_cols[:5]}, colors=OKABE_ITO[:{len(y_cols[:5])}], alpha=0.82, baseline='{baseline}')")
+                default_ylbl = y_cols[0] if len(y_cols) == 1 else ""
             if show_legend:
                 lines.append("ax.legend(frameon=False)")
             lines.append(f"ax.set_title({repr(title)}, fontweight='bold')")
-            _append_axis_labels_code(lines, xlabel or x_col, ylabel, show_legend)
+            _append_axis_labels_code(lines, xlabel or x_col, ylabel or default_ylbl, show_legend)
             lines.append("ax.grid(axis='y', linestyle='--', alpha=0.35)")
             lines.append("sbn.despine()")
             lines.append("plt.tight_layout()")
@@ -923,12 +994,18 @@ def _build_node_code(
             imports.update({"plt", "sbn"})
             needs_okabe = True
             pcol = hue_col or corr_cols[-1]
-            lines.append(f"pc_df = {in_var}[{corr_cols + ([pcol] if pcol not in corr_cols else [])}].dropna().copy()")
+            norm_axes = bool(params.get("normalize_axes", True))
+            num_pc = [c for c in corr_cols if c != pcol]
+            lines.append(f"pc_df = {in_var}[{num_pc + [pcol]}].dropna().copy()")
             lines.append(f"pc_df['{pcol}'] = pc_df['{pcol}'].astype(str)")
+            if norm_axes and num_pc:
+                lines.append(f"for col in {num_pc}:")
+                lines.append("    mn, mx = pc_df[col].min(), pc_df[col].max()")
+                lines.append("    pc_df[col] = (pc_df[col] - mn) / (mx - mn) if mx > mn else 0.0")
             lines.append("fig, ax = plt.subplots(figsize=(9, 4.8))")
             lines.append(f"pd.plotting.parallel_coordinates(pc_df, class_column='{pcol}', color=OKABE_ITO[:max(1, pc_df['{pcol}'].nunique())], alpha=0.55, ax=ax)")
             lines.append(f"ax.set_title({repr(title)}, fontweight='bold')")
-            _append_axis_labels_code(lines, xlabel, ylabel, show_legend)
+            _append_axis_labels_code(lines, xlabel, ylabel or ("Giá trị chuẩn hóa [0, 1]" if norm_axes else ""), show_legend)
             lines.append("sbn.despine()")
             lines.append("plt.tight_layout()")
             lines.append("plt.show()")
@@ -960,8 +1037,8 @@ def _build_node_code(
             lines.append("fig, ax = plt.subplots(figsize=(7.5, 5))")
             lines.append(f"plot_df = {in_var}.copy()")
             if jitter > 0:
-                lines.append(f"plot_df['{x_col}'] = plot_df['{x_col}'] + np.random.normal(0, {jitter} * plot_df['{x_col}'].std(), len(plot_df))")
-                lines.append(f"plot_df['{y_col}'] = plot_df['{y_col}'] + np.random.normal(0, {jitter} * plot_df['{y_col}'].std(), len(plot_df))")
+                lines.append(f"plot_df['{x_col}'] = plot_df['{x_col}'].astype(float) + np.random.normal(0, {jitter} * plot_df['{x_col}'].std(), len(plot_df))")
+                lines.append(f"plot_df['{y_col}'] = plot_df['{y_col}'].astype(float) + np.random.normal(0, {jitter} * plot_df['{y_col}'].std(), len(plot_df))")
             hue_kw = ""
             if hue_col:
                 if context.get("hue_capped"):
@@ -995,10 +1072,22 @@ def _build_node_code(
 
         iso_lookup = {k: v["iso"] for k, v in COUNTRY_GEO.items()}
         if ctype == "bubble_map" and lat_col and lon_col:
+            if loc_col and size_col and agg_func != "count":
+                agg_dict = {lat_col: "mean", lon_col: "mean", size_col: agg_func}
+                if color_col and color_col not in agg_dict and color_col != loc_col:
+                    agg_dict[color_col] = context.get("color_agg", "first")
+                lines.append(f"geo_agg = {in_var}.groupby('{loc_col}', as_index=False).agg({agg_dict!r})")
+                lines.append(f"geo_agg['{size_col}'] = geo_agg['{size_col}'].fillna(0).clip(lower=0)")
+                src_var = "geo_agg"
+            else:
+                lines.append(f"geo_agg = {in_var}.copy()")
+                if size_col:
+                    lines.append(f"geo_agg['{size_col}'] = geo_agg['{size_col}'].fillna(0).clip(lower=0)")
+                src_var = "geo_agg"
             size_arg = f", size='{size_col}'" if size_col else ""
             color_arg = f", color='{color_col}'" if color_col else ""
             hover_arg = f", hover_name='{loc_col}'" if loc_col else ""
-            lines.append(f"fig = px.scatter_geo({in_var}, lat='{lat_col}', lon='{lon_col}'{size_arg}{color_arg}{hover_arg}, title={repr(title)})")
+            lines.append(f"fig = px.scatter_geo({src_var}, lat='{lat_col}', lon='{lon_col}'{size_arg}{color_arg}{hover_arg}, title={repr(title)})")
         else:
             lines.append(f"geo_df = {in_var}.copy()")
             lines.append(f"_ISO_MAP = {iso_lookup!r}")
@@ -1836,6 +1925,8 @@ def _execute_single_node(
             axes_list = [axes] if len(bins_list) == 1 else list(axes)
             for ax, b in zip(axes_list, bins_list):
                 sbn.histplot(data=plot_df, x=x_col, bins=b, kde=True, color=OKABE_ITO[0], alpha=0.65, ax=ax)
+                if log_scale:
+                    ax.set_xscale("log")
                 ax.set_title(f"Bins = {b}", fontweight="bold")
                 _apply_labels_and_legend(ax, xlabel, ylabel, show_legend)
                 _apply_ch3_style(ax, "y")
@@ -1847,7 +1938,11 @@ def _execute_single_node(
             out_notes = []
             for idx_c, (ax, c) in enumerate(zip(axes_list, multi_cols)):
                 s_c = df_in[c].dropna()
+                if log_scale:
+                    s_c = s_c[s_c > 0]
                 sbn.boxplot(y=s_c, color=OKABE_ITO[idx_c % len(OKABE_ITO)], ax=ax)
+                if log_scale:
+                    ax.set_yscale("log")
                 ax.set_title(c, fontweight="bold", fontsize=10)
                 _apply_labels_and_legend(ax, xlabel, ylabel, False)
                 _apply_ch3_style(ax, "y")
@@ -1986,7 +2081,12 @@ def _execute_single_node(
             dims = [c for c in [cat_col, subcat_col, *extra] if c]
             if len(dims) < 2:
                 dims = groups["categorical_all"][:3] or dims
-            fig = px.parallel_categories(df_in, dimensions=dims, title=title)
+            par_df = df_in[dims].copy()
+            if limit_colors:
+                for d in dims:
+                    if par_df[d].nunique(dropna=True) > 10:
+                        par_df[d], _ = _limit_top_categories(par_df[d], 6)
+            fig = px.parallel_categories(par_df, dimensions=dims, title=title)
             fig.update_layout(height=460, margin=dict(l=20, r=20, t=45, b=20))
             ui = {"kind": "chart", "render_mode": "plotly", "plotly_json": json.loads(fig.to_json())}
             subtitle = f"Parallel sets: {' → '.join(dims[:3])}"
@@ -2030,9 +2130,14 @@ def _execute_single_node(
                     alpha_tint = max(0.38, 0.85 - idx_s * 0.14)
                     outer_colors.append(plt.matplotlib.colors.to_rgba(color_map[k], alpha_tint))
 
+                total_v = max(float(agg2["_v"].sum()), 1.0)
+                outer_labels = [
+                    str(lbl) if (float(v) / total_v) >= 0.035 else ""
+                    for lbl, v in zip(agg2[subcat_col], agg2["_v"])
+                ]
                 fig, ax = plt.subplots(figsize=(6.8, 5.4))
                 ax.pie(outer.values, radius=0.66, labels=outer.index, autopct="%.1f%%", pctdistance=0.52, colors=inner_colors, wedgeprops=dict(width=0.28, edgecolor="white"))
-                ax.pie(agg2["_v"].values, radius=1.0, labels=agg2[subcat_col].astype(str), colors=outer_colors, wedgeprops=dict(width=0.30, edgecolor="white"), textprops={"fontsize": 8})
+                ax.pie(agg2["_v"].values, radius=1.0, labels=outer_labels, colors=outer_colors, wedgeprops=dict(width=0.30, edgecolor="white"), textprops={"fontsize": 8})
                 ax.set_title(title, fontweight="bold")
                 plt.tight_layout()
                 ui = {"kind": "chart", "render_mode": "image", "image_base64": _fig_to_base64(fig)}
@@ -2111,14 +2216,18 @@ def _execute_single_node(
             f_vals = f_series.value_counts().head(5).index.tolist()
             fig, axes = plt.subplots(1, len(f_vals), figsize=(4.3 * len(f_vals), 4.4), sharey=(ctype != "bar_h"))
             axes_list = [axes] if len(f_vals) == 1 else list(axes)
-            default_lbl = "Tỷ lệ (%)" if stat_mode != "raw" else "Số lượng"
+            default_lbl = "Tỷ lệ (%)" if stat_mode != "raw" else (f"{val_col} ({agg_func})" if val_col and agg_func != "count" else "Số lượng")
             for ax, fv in zip(axes_list, f_vals):
                 sub = df_in[f_series == fv]
                 if subcat_col or ctype in ("grouped_bar", "stacked_bar"):
                     sc_eff = subcat_col or cat_col
-                    s1 = sub[cat_col].fillna("NA").astype(str)
-                    s2 = sub[sc_eff].fillna("NA").astype(str)
-                    ct = pd.crosstab(s1, s2)
+                    sub_work = sub.copy()
+                    sub_work[cat_col] = sub_work[cat_col].fillna("NA").astype(str)
+                    sub_work[sc_eff] = sub_work[sc_eff].fillna("NA").astype(str)
+                    if val_col and agg_func != "count":
+                        ct = sub_work.pivot_table(index=cat_col, columns=sc_eff, values=val_col, aggfunc=agg_func, fill_value=0)
+                    else:
+                        ct = pd.crosstab(sub_work[cat_col], sub_work[sc_eff])
                     if stat_mode == "pct_group":
                         ct = ct.div(ct.sum(axis=1).replace(0, 1), axis=0) * 100
                     elif stat_mode == "pct_total":
@@ -2129,7 +2238,11 @@ def _execute_single_node(
                     if not show_legend and ax.get_legend() is not None:
                         ax.get_legend().remove()
                 else:
-                    s_val = sub[cat_col].fillna("NA").astype(str).value_counts()
+                    if val_col and agg_func != "count":
+                        s_val = getattr(sub.groupby(cat_col)[val_col], agg_func)().sort_values(ascending=False)
+                        s_val.index = s_val.index.astype(str)
+                    else:
+                        s_val = sub[cat_col].fillna("NA").astype(str).value_counts()
                     if stat_mode != "raw":
                         s_val = s_val / max(float(s_val.sum()), 1.0) * 100
                     if ctype == "bar_h":
@@ -2147,14 +2260,18 @@ def _execute_single_node(
             subtitle = f"{ctype} ({stat_mode}): {cat_col} | {facet_col}"
             code_ctx = {"cat_col": cat_col, "subcat_col": subcat_col, "facet_col": facet_col, "facet_vals": f_vals, "val_col": val_col}
         elif ctype in ("grouped_bar", "stacked_bar") and subcat_col:
-            s1 = df_in[cat_col].fillna("NA").astype(str)
-            s2 = df_in[subcat_col].fillna("NA").astype(str)
+            work_2 = df_in.copy()
+            work_2[cat_col] = work_2[cat_col].fillna("NA").astype(str)
+            work_2[subcat_col] = work_2[subcat_col].fillna("NA").astype(str)
             cat_capped = False
-            if limit_colors and s1.nunique() > 5:
-                s1, cat_capped = _limit_top_categories(s1, 5)
-            if limit_colors and s2.nunique() > 5:
-                s2, _ = _limit_top_categories(s2, 5)
-            ct = pd.crosstab(s1, s2)
+            if limit_colors and work_2[cat_col].nunique() > 5:
+                work_2[cat_col], cat_capped = _limit_top_categories(work_2[cat_col], 5)
+            if limit_colors and work_2[subcat_col].nunique() > 5:
+                work_2[subcat_col], _ = _limit_top_categories(work_2[subcat_col], 5)
+            if val_col and agg_func != "count":
+                ct = work_2.pivot_table(index=cat_col, columns=subcat_col, values=val_col, aggfunc=agg_func, fill_value=0)
+            else:
+                ct = pd.crosstab(work_2[cat_col], work_2[subcat_col])
             if stat_mode == "pct_group":
                 ct = ct.div(ct.sum(axis=1).replace(0, 1), axis=0) * 100
             elif stat_mode == "pct_total":
@@ -2162,7 +2279,7 @@ def _execute_single_node(
             fig, ax = plt.subplots(figsize=(8.2, 4.6))
             ct.plot(kind="bar", stacked=(ctype == "stacked_bar"), color=OKABE_ITO[: ct.shape[1]], ax=ax)
             ax.set_title(title, fontweight="bold")
-            default_lbl = "Tỷ lệ (%)" if stat_mode != "raw" else "Số lượng"
+            default_lbl = "Tỷ lệ (%)" if stat_mode != "raw" else (f"{val_col} ({agg_func})" if val_col and agg_func != "count" else "Số lượng")
             _apply_labels_and_legend(ax, xlabel, ylabel or default_lbl, show_legend)
             plt.xticks(rotation=20, ha="right")
             _apply_ch3_style(ax, "y")
@@ -2237,21 +2354,64 @@ def _execute_single_node(
     elif ntype == "trend_chart":
         groups = get_columns_by_role_and_scale(profile_in)
         ctype = params.get("chart_type", "line")
-        x_col = params.get("x_col") if params.get("x_col") in df_in.columns else ""
+        raw_x = str(params.get("x_col") or "")
+        if raw_x == "__index__":
+            x_col = ""
+        elif raw_x in df_in.columns:
+            x_col = raw_x
+        else:
+            time_names = {"year", "nam", "năm", "date", "ngay", "month", "thang", "time", "quarter", "period"}
+            dt_cols = groups.get("datetime_cols", [])
+            x_col = dt_cols[0] if dt_cols else next((c for c in df_in.columns if str(c).lower() in time_names), "")
+
+        raw_group = str(params.get("group_col") or "")
+        if raw_group == "__none__":
+            group_col = ""
+        elif raw_group in df_in.columns and raw_group != x_col:
+            group_col = raw_group
+        else:
+            group_col = ""
+
+        skip_metric = {"year", "nam", "năm", "lat", "latitude", "vi_do", "lon", "lng", "longitude", "kinh_do"}
+        all_num = groups["numeric_features"] or groups["numeric_all"]
+        metric_pool = [c for c in all_num if c != x_col and c.lower() not in skip_metric] or [c for c in all_num if c != x_col] or all_num
+
         y_cols = [c for c in (params.get("y_cols") or []) if c in df_in.columns and pd.api.types.is_numeric_dtype(df_in[c])]
         if not y_cols:
-            y_cols = groups["numeric_features"][:3] or groups["numeric_all"][:3]
+            if ctype in ("radar", "radar_plotly"):
+                y_cols = metric_pool[:4]
+            elif ctype == "slopegraph":
+                y_cols = metric_pool[:2] if len(metric_pool) >= 2 else metric_pool[:1]
+            elif ctype in ("area_stacked", "stream_wiggle"):
+                has_dup_x = bool(x_col and df_in[x_col].duplicated().any())
+                has_auto_grp = bool(group_col or (raw_group == "" and has_dup_x and any(c != x_col and 2 <= df_in[c].nunique(dropna=True) <= 8 for c in groups["categorical_all"])))
+                y_cols = metric_pool[:1] if has_auto_grp else metric_pool[:3]
+            else:
+                y_cols = metric_pool[:1]
         if not y_cols:
             raise ValueError("Cần ít nhất 1 cột định lượng để vẽ biểu đồ xu thế / radar.")
-        group_col = params.get("group_col") if params.get("group_col") in df_in.columns else ""
+
+        x_duplicated = bool(x_col and df_in[x_col].duplicated().any())
+        if raw_group == "" and not group_col and ctype in ("line", "area_overlap", "area_stacked", "stream_wiggle") and x_duplicated and len(y_cols) == 1:
+            for c in groups["categorical_all"]:
+                if c != x_col and 2 <= df_in[c].nunique(dropna=True) <= 8:
+                    group_col = c
+                    break
+
+        agg_func = params.get("agg_func", "mean")
+        if agg_func not in ("mean", "sum", "median"):
+            agg_func = "mean"
+        limit_colors = bool(params.get("limit_colors", True))
         smooth_window = int(params.get("smooth_window", 0) or 0)
         xlabel = str(params.get("xlabel") or "")
         ylabel = str(params.get("ylabel") or "")
         show_legend = bool(params.get("show_legend", True))
         title = params.get("title") or f"Xu thế & Hệ cực ({ctype})"
 
-        warnings.extend(check_chart_guardrails("trend_chart", {**params, "x_col": x_col}, df_in, profile_in))
+        warnings.extend(check_chart_guardrails("trend_chart", {**params, "x_col": x_col, "group_col": group_col}, df_in, profile_in))
 
+        extra_note = ""
+        group_capped = False
         slope_ctx: dict[str, Any] = {}
         if ctype == "radar_plotly":
             if len(y_cols) < 3:
@@ -2296,8 +2456,12 @@ def _execute_single_node(
             plt.tight_layout()
             ui = {"kind": "chart", "render_mode": "image", "image_base64": _fig_to_base64(fig)}
         elif ctype == "spiral":
-            plot_df = df_in.sort_values(x_col) if x_col else df_in
             y0 = y_cols[0]
+            if x_col and x_duplicated:
+                plot_df = df_in.groupby(x_col, as_index=False)[y0].agg(agg_func).sort_values(x_col)
+                extra_note = f"Trục X '{x_col}' có nhiều dòng trùng nhau → đã gộp theo {agg_func.upper()}."
+            else:
+                plot_df = df_in.sort_values(x_col) if x_col else df_in
             vals = pd.to_numeric(plot_df[y0], errors="coerce").dropna().to_numpy(dtype=float)
             if len(vals) < 4:
                 raise ValueError("Spiral plot cần ít nhất 4 điểm dữ liệu định lượng.")
@@ -2317,7 +2481,7 @@ def _execute_single_node(
             ax.set_yticklabels([])
             ax.set_title(title, fontweight="bold", pad=16)
             plt.tight_layout()
-            ui = {"kind": "chart", "render_mode": "image", "image_base64": _fig_to_base64(fig)}
+            ui = {"kind": "chart", "render_mode": "image", "image_base64": _fig_to_base64(fig), "extra_note": extra_note}
         elif ctype == "slopegraph":
             y0 = y_cols[0]
             eff_group = group_col or (_pick_default_cat(groups, profile_in, 0) if x_col else "")
@@ -2335,10 +2499,6 @@ def _execute_single_node(
                         right_vals = pv[t1].tolist()
                         lbls = pv.index.astype(str).tolist()
                         left_lbl, right_lbl = f"{x_col}: {t0}", f"{x_col}: {t1}"
-                    else:
-                        slope_ctx = {"slope_mode": "two_vars"}
-                else:
-                    slope_ctx = {"slope_mode": "two_vars"}
             if not slope_ctx:
                 if len(y_cols) >= 2:
                     y1 = y_cols[1]
@@ -2374,31 +2534,70 @@ def _execute_single_node(
             plt.tight_layout()
             ui = {"kind": "chart", "render_mode": "image", "image_base64": _fig_to_base64(fig)}
         else:
-            plot_df = df_in.sort_values(x_col) if x_col else df_in
-            x_vals = plot_df[x_col] if x_col else plot_df.index
             fig, ax = plt.subplots(figsize=(8.2, 4.6))
-            if ctype == "line":
-                for i, yc in enumerate(y_cols[:5]):
-                    ax.plot(x_vals, plot_df[yc], color=OKABE_ITO[i], linewidth=2, label=yc)
-                    if smooth_window > 1:
-                        ax.plot(x_vals, plot_df[yc].rolling(smooth_window).mean(), linestyle="--", color=OKABE_ITO[i], alpha=0.75, label=f"{yc} (SMA-{smooth_window})")
-            elif ctype == "area_overlap":
-                for i, yc in enumerate(y_cols[:5]):
-                    ax.plot(x_vals, plot_df[yc], color=OKABE_ITO[i], linewidth=1.5, label=yc)
-                    ax.fill_between(x_vals, plot_df[yc], color=OKABE_ITO[i], alpha=0.25)
+            if group_col:
+                y0 = y_cols[0]
+                if len(y_cols) > 1:
+                    warnings.append(f"Đang tách nhiều đường theo nhóm '{group_col}' nên chỉ vẽ biến đầu tiên '{y0}'.")
+                plot_df = df_in.copy()
+                if limit_colors:
+                    plot_df[group_col], group_capped = _limit_top_categories(plot_df[group_col], 5)
+                else:
+                    plot_df[group_col] = plot_df[group_col].fillna("NA").astype(str)
+                idx_arg = x_col if x_col else plot_df.index
+                pv = plot_df.pivot_table(index=idx_arg, columns=group_col, values=y0, aggfunc=agg_func).sort_index()
+                if ctype == "line":
+                    mk = "o" if len(pv) <= 25 else None
+                    for i, col in enumerate(pv.columns[:5]):
+                        c_ok = OKABE_ITO[i % len(OKABE_ITO)]
+                        ax.plot(pv.index, pv[col], color=c_ok, linewidth=2, marker=mk, markersize=4, label=str(col))
+                        if smooth_window > 1:
+                            ax.plot(pv.index, pv[col].rolling(smooth_window).mean(), linestyle="--", color=c_ok, alpha=0.65, label=f"{col} (SMA-{smooth_window})")
+                elif ctype == "area_overlap":
+                    for i, col in enumerate(pv.columns[:5]):
+                        c_ok = OKABE_ITO[i % len(OKABE_ITO)]
+                        ax.plot(pv.index, pv[col], color=c_ok, linewidth=1.6, label=str(col))
+                        ax.fill_between(pv.index, pv[col], color=c_ok, alpha=0.22)
+                else:
+                    baseline = "wiggle" if ctype == "stream_wiggle" else "zero"
+                    pv_fill = pv.iloc[:, :5].fillna(0)
+                    ys = [pv_fill[c] for c in pv_fill.columns]
+                    ax.stackplot(pv_fill.index, *ys, labels=[str(c) for c in pv_fill.columns], colors=OKABE_ITO[: len(pv_fill.columns)], alpha=0.82, baseline=baseline)
+                default_ylbl = y0
+                if raw_group == "":
+                    extra_note = f"Trục X '{x_col}' có nhiều dòng theo '{group_col}' → đã tự động tách thành {min(5, len(pv.columns))} đường riêng theo '{group_col}'."
             else:
-                baseline = "wiggle" if ctype == "stream_wiggle" else "zero"
-                ys = [plot_df[yc].fillna(0) for yc in y_cols[:5]]
-                ax.stackplot(x_vals, *ys, labels=y_cols[:5], colors=OKABE_ITO[: len(y_cols[:5])], alpha=0.82, baseline=baseline)
-            ax.legend(frameon=False)
+                if x_col and x_duplicated:
+                    plot_df = df_in.groupby(x_col, as_index=False)[y_cols[:5]].agg(agg_func).sort_values(x_col)
+                    extra_note = f"Trục X '{x_col}' có nhiều dòng trùng nhau → đã gộp theo {agg_func.upper()} để tránh nối răng cưa."
+                else:
+                    plot_df = df_in.sort_values(x_col) if x_col else df_in
+                x_vals = plot_df[x_col] if x_col else plot_df.index
+                if ctype == "line":
+                    mk = "o" if len(plot_df) <= 25 else None
+                    for i, yc in enumerate(y_cols[:5]):
+                        ax.plot(x_vals, plot_df[yc], color=OKABE_ITO[i], linewidth=2, marker=mk, markersize=4, label=yc)
+                        if smooth_window > 1:
+                            ax.plot(x_vals, plot_df[yc].rolling(smooth_window).mean(), linestyle="--", color=OKABE_ITO[i], alpha=0.75, label=f"{yc} (SMA-{smooth_window})")
+                elif ctype == "area_overlap":
+                    for i, yc in enumerate(y_cols[:5]):
+                        ax.plot(x_vals, plot_df[yc], color=OKABE_ITO[i], linewidth=1.5, label=yc)
+                        ax.fill_between(x_vals, plot_df[yc], color=OKABE_ITO[i], alpha=0.25)
+                else:
+                    baseline = "wiggle" if ctype == "stream_wiggle" else "zero"
+                    ys = [plot_df[yc].fillna(0) for yc in y_cols[:5]]
+                    ax.stackplot(x_vals, *ys, labels=y_cols[:5], colors=OKABE_ITO[: len(y_cols[:5])], alpha=0.82, baseline=baseline)
+                default_ylbl = y_cols[0] if len(y_cols) == 1 else ""
+            if show_legend:
+                ax.legend(frameon=False)
             ax.set_title(title, fontweight="bold")
-            _apply_labels_and_legend(ax, xlabel or x_col, ylabel, show_legend)
+            _apply_labels_and_legend(ax, xlabel or x_col, ylabel or default_ylbl, show_legend)
             _apply_ch3_style(ax, "y")
             plt.tight_layout()
-            ui = {"kind": "chart", "render_mode": "image", "image_base64": _fig_to_base64(fig)}
+            ui = {"kind": "chart", "render_mode": "image", "image_base64": _fig_to_base64(fig), "extra_note": extra_note}
 
-        subtitle = f"{ctype}: {', '.join(y_cols[:2])}"
-        code_ctx = {"x_col": x_col, "y_cols": y_cols, "group_col": group_col, **slope_ctx}
+        subtitle = f"{ctype}: {y_cols[0]}" + (f" theo {group_col}" if group_col else (f" × {', '.join(y_cols[:2])}" if len(y_cols) > 1 else ""))
+        code_ctx = {"x_col": x_col, "y_cols": y_cols, "group_col": group_col, "group_capped": group_capped, "x_duplicated": x_duplicated, "agg_func": agg_func, **slope_ctx}
         df_out, profile_out = df_in, profile_in
 
     elif ntype == "corr_chart":
@@ -2460,17 +2659,23 @@ def _execute_single_node(
             if not pcol:
                 raise ValueError("Parallel Coordinates cần 1 cột phân nhóm (Hue) để tô màu đường.")
             hue_col = pcol
-            cols_need = corr_cols + ([pcol] if pcol not in corr_cols else [])
+            norm_axes = bool(params.get("normalize_axes", True))
+            num_pc = [c for c in corr_cols if c != pcol]
+            cols_need = num_pc + [pcol]
             pc_df = df_in[cols_need].dropna().copy()
             pc_df[pcol], hue_capped = _limit_top_categories(pc_df[pcol], 5)
+            if norm_axes and num_pc:
+                for col in num_pc:
+                    mn, mx = float(pc_df[col].min()), float(pc_df[col].max())
+                    pc_df[col] = (pc_df[col] - mn) / (mx - mn) if mx > mn else 0.0
             fig, ax = plt.subplots(figsize=(8.6, 4.6))
             pd.plotting.parallel_coordinates(pc_df, class_column=pcol, color=OKABE_ITO[: max(1, pc_df[pcol].nunique())], alpha=0.5, ax=ax)
             ax.set_title(title, fontweight="bold")
-            _apply_labels_and_legend(ax, xlabel, ylabel, show_legend)
+            _apply_labels_and_legend(ax, xlabel, ylabel or ("Giá trị chuẩn hóa [0, 1]" if norm_axes else ""), show_legend)
             _apply_ch3_style(ax, "x")
             plt.tight_layout()
             ui = {"kind": "chart", "render_mode": "image", "image_base64": _fig_to_base64(fig)}
-            subtitle = f"Parallel Coords ({len(corr_cols)} trục)"
+            subtitle = f"Parallel Coords ({len(num_pc)} trục)"
         elif ctype == "small_multiples":
             if not x_col or not y_col:
                 raise ValueError("Cần chọn X và Y là biến định lượng.")
@@ -2503,13 +2708,16 @@ def _execute_single_node(
         else:
             if not x_col or not y_col:
                 raise ValueError("Scatter / Bubble cần 2 biến định lượng X và Y.")
+            if ctype == "bubble" and not size_col:
+                cand = [c for c in (groups["numeric_features"] or groups["numeric_all"]) if c not in (x_col, y_col) and c.lower() not in ("year", "nam", "năm")]
+                size_col = cand[0] if cand else y_col
             plot_df = df_in.copy()
             if jitter > 0:
                 rng = np.random.default_rng(42)
                 sx = float(plot_df[x_col].std() or 1.0)
                 sy = float(plot_df[y_col].std() or 1.0)
-                plot_df[x_col] = plot_df[x_col] + rng.normal(0, jitter * sx, len(plot_df))
-                plot_df[y_col] = plot_df[y_col] + rng.normal(0, jitter * sy, len(plot_df))
+                plot_df[x_col] = plot_df[x_col].astype(float) + rng.normal(0, jitter * sx, len(plot_df))
+                plot_df[y_col] = plot_df[y_col].astype(float) + rng.normal(0, jitter * sy, len(plot_df))
             hue_kw: dict[str, Any] = {}
             if hue_col:
                 if limit_colors:
@@ -2586,6 +2794,7 @@ def _execute_single_node(
             "val_col": val_col,
             "size_col": size_col,
             "color_col": color_col,
+            "color_agg": "mean" if (color_col and pd.api.types.is_numeric_dtype(df_in[color_col])) else "first",
             "lat_col": lat_col,
             "lon_col": lon_col,
         }
@@ -3152,12 +3361,14 @@ def _execute_single_node(
         raise ValueError(f"Loại widget không hợp lệ: {ntype}")
 
     code_info = _build_node_code(ntype, in_var, out_var, params, code_ctx)
+    resolved_params = {k: v for k, v in code_ctx.items() if k in ("x_col", "y_cols", "y_col", "group_col", "cat_col", "subcat_col", "val_col", "hue_col", "size_col", "facet_col", "location_col", "lat_col", "lon_col")}
     return {
         "df_out": df_out,
         "profile_out": profile_out,
         "subtitle": subtitle,
         "warnings": warnings,
         "ui": ui,
+        "resolved_params": resolved_params,
         "cell_preview": {
             "markdown": code_info["markdown"],
             "code": code_info["code"],
@@ -3238,7 +3449,7 @@ def execute_pipeline(
                 }
                 continue
             df_in, profile_in, in_var, parent_hash = runtime_state[pid]
-            if ntype in ("data_audit", "desc_stats", "chart_advisor", "dist_chart", "amount_chart", "trend_chart", "corr_chart", "classifier_eval"):
+            if ntype in ("data_audit", "desc_stats", "chart_advisor", "dist_chart", "amount_chart", "composition_chart", "trend_chart", "corr_chart", "geo_chart", "classifier_eval"):
                 out_var = in_var
             else:
                 out_var = next_var(ntype, params)
@@ -3265,6 +3476,7 @@ def execute_pipeline(
                 "subtitle": cached["subtitle"],
                 "warnings": cached["warnings"],
                 "ui": cached["ui"],
+                "resolved_params": cached.get("resolved_params", {}),
                 "cell_preview": cached["cell_preview"],
                 "available_columns": cached["available_columns"],
                 "column_profiles": cached["column_profiles"],

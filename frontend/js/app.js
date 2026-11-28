@@ -1,6 +1,6 @@
-import { WIDGET_GROUPS, WIDGET_META_MAP } from './widgets_meta.js?v=6';
-import { NodeCanvas } from './canvas.js?v=6';
-import { InspectorPanel } from './inspector.js?v=6';
+import { WIDGET_GROUPS, WIDGET_META_MAP } from './widgets_meta.js?v=7';
+import { NodeCanvas } from './canvas.js?v=7';
+import { InspectorPanel } from './inspector.js?v=7';
 
 function uid(prefix = 'n') {
   return `${prefix}_${Math.random().toString(36).slice(2, 8)}`;
@@ -21,9 +21,9 @@ const PRESETS = {
       { id: 'n_src', type: 'data_source', x: 40, y: 180, params: { source_type: 'sample', sample_id: 'population', sep_mode: 'tab', has_header: true, col_names: '', auto_strip_empty: false, target_col: 'country', scale_overrides: {} } },
       { id: 'n_hist', type: 'filter_compute', x: 300, y: 80, params: { filter_col: 'year', filter_op: '<=', filter_val: '2026', filter_val2: '', math_op: 'none', calc_mode: 'none' } },
       { id: 'n_fut', type: 'filter_compute', x: 300, y: 220, params: { filter_col: 'year', filter_op: '>', filter_val: '2026', filter_val2: '', math_op: 'none', calc_mode: 'none' } },
-      { id: 'n_line_past', type: 'trend_chart', x: 570, y: 40, params: { chart_type: 'line', x_col: 'year', y_cols: ['population'], title: 'Tăng trưởng dân số (1950–nay)', xlabel: 'Năm', ylabel: 'Dân số (triệu)', show_legend: true } },
+      { id: 'n_line_past', type: 'trend_chart', x: 570, y: 40, params: { chart_type: 'line', x_col: 'year', group_col: 'country', y_cols: ['population'], title: 'Tăng trưởng dân số (1950–nay)', xlabel: 'Năm', ylabel: 'Dân số (triệu)', show_legend: true } },
       { id: 'n_bins', type: 'dist_chart', x: 570, y: 155, params: { chart_type: 'multi_bins_hist', x_col: 'life_expectancy', bins_list: '5, 10, 20', title: 'Phân bố tuổi thọ theo bins 5, 10, 20', xlabel: 'Tuổi thọ', ylabel: 'Tần số' } },
-      { id: 'n_line_fut', type: 'trend_chart', x: 570, y: 270, params: { chart_type: 'line', x_col: 'year', y_cols: ['population'], title: 'Dự báo dân số (nay–2100)', xlabel: 'Năm', ylabel: 'Dân số (triệu)', show_legend: true } },
+      { id: 'n_line_fut', type: 'trend_chart', x: 570, y: 270, params: { chart_type: 'line', x_col: 'year', group_col: 'country', y_cols: ['population'], title: 'Dự báo dân số (nay–2100)', xlabel: 'Năm', ylabel: 'Dân số (triệu)', show_legend: true } },
       { id: 'n_mbox', type: 'dist_chart', x: 300, y: 350, params: { chart_type: 'multi_boxplot', x_col: 'income', multi_cols: ['population', 'income', 'life_expectancy'], title: 'Quét ngoại lai Boxplot nhiều cột' } },
     ],
     edges: [

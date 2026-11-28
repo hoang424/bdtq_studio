@@ -389,6 +389,43 @@ def main() -> None:
     assert "Bubble map" in tax_res["bmap"]["subtitle"]
     _exec_notebook_cells(client.post("/api/export-ipynb", json=tax_graph).json()["notebook"])
 
+    # 13. Verify Line auto-grouping/aggregation, Amount val_col+agg_func, Corr normalize_axes & bubble/jitter fixes
+    audit_graph = {
+        "nodes": [
+            {"id": "pop", "type": "data_source", "params": {"source_type": "sample", "sample_id": "population"}},
+            {"id": "line_auto", "type": "trend_chart", "params": {"chart_type": "line"}},
+            {"id": "line_agg", "type": "trend_chart", "params": {"chart_type": "line", "x_col": "year", "group_col": "__none__", "y_cols": ["population"], "agg_func": "sum"}},
+            {"id": "area_grp", "type": "trend_chart", "params": {"chart_type": "area_stacked", "x_col": "year", "group_col": "country", "y_cols": ["population"]}},
+            {"id": "pcoord_norm", "type": "corr_chart", "params": {"chart_type": "parallel_coords", "corr_cols": ["population", "income", "life_expectancy"], "hue_col": "country", "normalize_axes": True}},
+            {"id": "ins", "type": "data_source", "params": {"source_type": "sample", "sample_id": "insurance"}},
+            {"id": "gbar_val", "type": "amount_chart", "params": {"chart_type": "grouped_bar", "cat_col": "region", "subcat_col": "smoker", "val_col": "charges", "agg_func": "mean"}},
+            {"id": "fbar_val", "type": "amount_chart", "params": {"chart_type": "bar_v", "cat_col": "region", "facet_col": "sex", "val_col": "charges", "agg_func": "mean"}},
+            {"id": "bub_auto", "type": "corr_chart", "params": {"chart_type": "bubble", "x_col": "age", "y_col": "charges", "size_col": "", "jitter": 0.08}},
+            {"id": "scat_jit", "type": "corr_chart", "params": {"chart_type": "scatter", "x_col": "children", "y_col": "charges", "jitter": 0.1}},
+        ],
+        "edges": [
+            {"id": "e1", "source": "pop", "target": "line_auto"},
+            {"id": "e2", "source": "pop", "target": "line_agg"},
+            {"id": "e3", "source": "pop", "target": "area_grp"},
+            {"id": "e4", "source": "pop", "target": "pcoord_norm"},
+            {"id": "e5", "source": "ins", "target": "gbar_val"},
+            {"id": "e6", "source": "ins", "target": "fbar_val"},
+            {"id": "e7", "source": "ins", "target": "bub_auto"},
+            {"id": "e8", "source": "ins", "target": "scat_jit"},
+        ],
+    }
+    audit_res = client.post("/api/execute", json=audit_graph).json()["nodes"]
+    for nid in ("line_auto", "line_agg", "area_grp", "pcoord_norm", "gbar_val", "fbar_val", "bub_auto", "scat_jit"):
+        assert audit_res[nid]["status"] == "ok", f"Audit node {nid} failed: {audit_res[nid]}"
+    assert audit_res["line_auto"]["resolved_params"]["x_col"] == "year"
+    assert audit_res["line_auto"]["resolved_params"]["group_col"] == "country"
+    assert audit_res["line_auto"]["resolved_params"]["y_cols"] == ["population"]
+    assert audit_res["line_agg"]["resolved_params"]["group_col"] == ""
+    assert "gộp theo SUM" in audit_res["line_agg"]["ui"]["extra_note"]
+    assert "pivot_table" in audit_res["gbar_val"]["cell_preview"]["code"]
+    assert audit_res["bub_auto"]["resolved_params"]["size_col"] in ("bmi", "children")
+    _exec_notebook_cells(client.post("/api/export-ipynb", json=audit_graph).json()["notebook"])
+
     print("ALL CHECKS PASSED")
 
 
