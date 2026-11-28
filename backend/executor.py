@@ -14,7 +14,9 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 from scipy import stats
+from scipy.cluster import hierarchy
 import seaborn as sbn
+from sklearn.cluster import AgglomerativeClustering, KMeans
 from sklearn.decomposition import PCA, TruncatedSVD
 from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
 from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
@@ -27,6 +29,7 @@ from sklearn.feature_selection import (
     mutual_info_classif,
     mutual_info_regression,
 )
+from sklearn.metrics import silhouette_samples, silhouette_score
 from sklearn.preprocessing import MinMaxScaler, StandardScaler
 
 from .datasets import (
@@ -673,6 +676,131 @@ def _build_node_code(
                 lines.append(f"sbn.scatterplot(data={out_var}, x='{dim_names[0]}', y='{dim_names[1]}'{hue_arg}, alpha=0.8, ax=ax)")
                 lines.append(f"ax.set_title('Kết quả giảm chiều {algo.upper()} (2D)', fontweight='bold')")
                 lines.append("sbn.despine()")
+            lines.append("plt.tight_layout()")
+            lines.append("plt.show()")
+
+    elif node_type == "clustering_viz":
+        viz_mode = params.get("viz_mode", "kmeans_silhouette")
+        k = int(context.get("k_eff", 3))
+        linkage_method = params.get("linkage_method", "ward")
+        fcols = context.get("feature_cols", [])
+        auto_std = bool(params.get("auto_standardize", True))
+        md = f"### Phân tích Mô tả — Gom cụm (Chương 4.2): `{viz_mode}`"
+
+        imports.update({"np", "pd", "plt", "sbn"})
+        needs_okabe = True
+        if auto_std:
+            imports.add("StandardScaler")
+
+        lines.append(f"work_df = {in_var}.dropna(subset={fcols}).copy()")
+        lines.append(f"X_in = work_df[{fcols}].to_numpy(dtype=float)")
+        if auto_std:
+            lines.append("X_in = StandardScaler().fit_transform(X_in)")
+
+        if viz_mode in ("kmeans_silhouette", "kmeans_scatter"):
+            imports.update({"KMeans", "silhouette"})
+            if len(fcols) > 2:
+                imports.add("PCA")
+            lines.append(f"km = KMeans(n_clusters={k}, n_init=10, random_state=42)")
+            lines.append("labels = km.fit_predict(X_in)")
+            lines.append("sil_avg = silhouette_score(X_in, labels)")
+            lines.append(f"{out_var} = work_df.copy()")
+            lines.append(f"{out_var}['cluster'] = [f'Cụm {{c}}' for c in labels]")
+            if len(fcols) > 2:
+                lines.append("pca_2d = PCA(n_components=2, random_state=42)")
+                lines.append("pts_2d = pca_2d.fit_transform(X_in)")
+                lines.append("centers_2d = pca_2d.transform(km.cluster_centers_)")
+                xlab, ylab = "PC1", "PC2"
+            else:
+                lines.append("pts_2d = X_in")
+                lines.append("centers_2d = km.cluster_centers_")
+                xlab, ylab = fcols[0], fcols[1]
+
+            if viz_mode == "kmeans_silhouette":
+                lines.append("sil_vals = silhouette_samples(X_in, labels)")
+                lines.append("fig, axes = plt.subplots(1, 2, figsize=(11.6, 4.6))")
+                lines.append("y_lower = 10")
+                lines.append(f"for i in range({k}):")
+                lines.append("    vals_i = np.sort(sil_vals[labels == i])")
+                lines.append("    y_upper = y_lower + len(vals_i)")
+                lines.append("    axes[0].fill_betweenx(np.arange(y_lower, y_upper), 0, vals_i, facecolor=OKABE_ITO[i % len(OKABE_ITO)], alpha=0.82)")
+                lines.append("    axes[0].text(-0.04, y_lower + 0.5 * len(vals_i), str(i), fontsize=9, fontweight='bold')")
+                lines.append("    y_lower = y_upper + 10")
+                lines.append("axes[0].axvline(sil_avg, color='#dc2626', linestyle='--', label=f'TB = {sil_avg:.3f}')")
+                lines.append(f"axes[0].set_title(f'Biểu đồ Silhouette (k = {k}, TB = {{sil_avg:.3f}})', fontweight='bold')")
+                lines.append("axes[0].set_xlabel('Hệ số Silhouette')")
+                lines.append("axes[0].set_yticks([])")
+                lines.append("axes[0].legend(frameon=False)")
+                lines.append("sbn.despine(ax=axes[0])")
+                lines.append(f"for i in range({k}):")
+                lines.append("    mask = labels == i")
+                lines.append("    axes[1].scatter(pts_2d[mask, 0], pts_2d[mask, 1], color=OKABE_ITO[i % len(OKABE_ITO)], alpha=0.78, label=f'Cụm {i}')")
+                lines.append("axes[1].scatter(centers_2d[:, 0], centers_2d[:, 1], marker='X', s=170, c='#0f172a', edgecolor='white', linewidth=1.4, label='Tâm cụm')")
+                lines.append(f"axes[1].set_title('Gom cụm k-Means (k = {k})', fontweight='bold')")
+                lines.append(f"axes[1].set_xlabel({repr(xlab)})")
+                lines.append(f"axes[1].set_ylabel({repr(ylab)})")
+                lines.append("axes[1].legend(frameon=False)")
+                lines.append("sbn.despine(ax=axes[1])")
+            else:
+                lines.append("fig, ax = plt.subplots(figsize=(7.6, 4.8))")
+                lines.append(f"for i in range({k}):")
+                lines.append("    mask = labels == i")
+                lines.append("    ax.scatter(pts_2d[mask, 0], pts_2d[mask, 1], color=OKABE_ITO[i % len(OKABE_ITO)], alpha=0.78, label=f'Cụm {i}')")
+                lines.append("ax.scatter(centers_2d[:, 0], centers_2d[:, 1], marker='X', s=170, c='#0f172a', edgecolor='white', linewidth=1.4, label='Tâm cụm')")
+                lines.append(f"ax.set_title(f'Gom cụm k-Means (k = {k}, Silhouette = {{sil_avg:.3f}})', fontweight='bold')")
+                lines.append(f"ax.set_xlabel({repr(xlab)})")
+                lines.append(f"ax.set_ylabel({repr(ylab)})")
+                lines.append("ax.legend(frameon=False)")
+                lines.append("sbn.despine(ax=ax)")
+            lines.append("plt.tight_layout()")
+            lines.append("plt.show()")
+
+        elif viz_mode == "hac_dendrogram":
+            imports.update({"AgglomerativeClustering", "hierarchy", "silhouette"})
+            lines.append(f"hac = AgglomerativeClustering(n_clusters={k}, linkage={repr(linkage_method)})")
+            lines.append("labels = hac.fit_predict(X_in)")
+            lines.append("sil_avg = silhouette_score(X_in, labels)")
+            lines.append(f"{out_var} = work_df.copy()")
+            lines.append(f"{out_var}['cluster'] = [f'Cụm {{c}}' for c in labels]")
+            lines.append(f"Z = hierarchy.linkage(X_in, method={repr(linkage_method)})")
+            lines.append("fig, ax = plt.subplots(figsize=(8.6, 4.8))")
+            lines.append(f"cut_dist = 0.5 * (Z[-({k} - 1), 2] + Z[-{k}, 2]) if len(Z) >= {k} else 0")
+            lines.append("trunc = {'truncate_mode': 'lastp', 'p': 30} if len(X_in) > 50 else {}")
+            lines.append("hierarchy.dendrogram(Z, ax=ax, color_threshold=cut_dist, **trunc)")
+            lines.append("if cut_dist > 0:")
+            lines.append(f"    ax.axhline(cut_dist, color='#dc2626', linestyle='--', linewidth=1.3, label='Ngưỡng cắt {k} cụm')")
+            lines.append("    ax.legend(frameon=False)")
+            lines.append(f"ax.set_title(f'HAC Dendrogram ({linkage_method}, k = {k}, Silhouette = {{sil_avg:.3f}})', fontweight='bold')")
+            lines.append("ax.set_ylabel('Khoảng cách gộp cụm')")
+            lines.append("sbn.despine()")
+            lines.append("plt.tight_layout()")
+            lines.append("plt.show()")
+
+        else:  # elbow_silhouette_k
+            imports.update({"KMeans", "silhouette"})
+            k_list = context.get("k_range", [2, 3, 4, 5, 6])
+            lines.append(f"k_range = {k_list}")
+            lines.append("inertias, sil_scores = [], []")
+            lines.append("for kv in k_range:")
+            lines.append("    km_tmp = KMeans(n_clusters=kv, n_init=10, random_state=42)")
+            lines.append("    lbl_tmp = km_tmp.fit_predict(X_in)")
+            lines.append("    inertias.append(km_tmp.inertia_)")
+            lines.append("    sil_scores.append(silhouette_score(X_in, lbl_tmp))")
+            lines.append(f"km = KMeans(n_clusters={k}, n_init=10, random_state=42)")
+            lines.append("labels = km.fit_predict(X_in)")
+            lines.append(f"{out_var} = work_df.copy()")
+            lines.append(f"{out_var}['cluster'] = [f'Cụm {{c}}' for c in labels]")
+            lines.append("fig, axes = plt.subplots(1, 2, figsize=(11.2, 4.4))")
+            lines.append("axes[0].plot(k_range, inertias, marker='o', color=OKABE_ITO[0], linewidth=2)")
+            lines.append("axes[0].set_title('Phương pháp Elbow (Inertia theo k)', fontweight='bold')")
+            lines.append("axes[0].set_xlabel('Số cụm k')")
+            lines.append("axes[0].set_ylabel('Inertia')")
+            lines.append("sbn.despine(ax=axes[0])")
+            lines.append("axes[1].plot(k_range, sil_scores, marker='s', color=OKABE_ITO[2], linewidth=2)")
+            lines.append("axes[1].set_title('Đánh giá Silhouette trung bình theo k', fontweight='bold')")
+            lines.append("axes[1].set_xlabel('Số cụm k')")
+            lines.append("axes[1].set_ylabel('Silhouette Score')")
+            lines.append("sbn.despine(ax=axes[1])")
             lines.append("plt.tight_layout()")
             lines.append("plt.show()")
 
@@ -1517,6 +1645,163 @@ def _execute_single_node(
             "n_components_eff": n_comp_eff,
             "umap_neighbors": umap_neighbors,
         }
+
+    elif ntype == "clustering_viz":
+        groups = get_columns_by_role_and_scale(profile_in)
+        viz_mode = params.get("viz_mode", "kmeans_silhouette")
+        linkage_method = str(params.get("linkage_method", "ward"))
+        if linkage_method not in ("ward", "complete", "average", "single"):
+            linkage_method = "ward"
+
+        fcols = [c for c in (params.get("feature_cols") or []) if c in df_in.columns and pd.api.types.is_numeric_dtype(df_in[c])]
+        if not fcols:
+            fcols = groups["numeric_features"] or groups["numeric_all"]
+        if len(fcols) < 2:
+            raise ValueError("Gom cụm cần ít nhất 2 cột định lượng đầu vào.")
+
+        work = df_in.dropna(subset=fcols).copy()
+        if len(work) < 6:
+            raise ValueError("Cần ít nhất 6 dòng hợp lệ sau khi bỏ Missing để thực hiện gom cụm.")
+
+        k_eff = max(2, min(int(params.get("n_clusters", 3)), min(8, len(work) - 1)))
+        auto_std = bool(params.get("auto_standardize", True))
+        if not auto_std:
+            stds = work[fcols].std(numeric_only=True).dropna()
+            if len(stds) >= 2 and (stds.max() / max(stds.min(), 1e-6)) > 3.5:
+                warnings.append("Chương 5 (Slide 10): Các biến có độ lệch chuẩn chênh lệch >3.5×; gom cụm theo khoảng cách Euclidean nên bật StandardScaler.")
+        if k_eff > 5 and viz_mode != "elbow_silhouette_k":
+            warnings.append("Chương 3 (Slide 79): Số cụm k > 5 vượt giới hạn ≤ 5 màu sắc trực quan; nên cân nhắc k ≤ 5 để dễ phân biệt cụm.")
+
+        X_in = work[fcols].to_numpy(dtype=float)
+        if auto_std:
+            X_in = StandardScaler().fit_transform(X_in)
+
+        k_range: list[int] = []
+        if viz_mode in ("kmeans_silhouette", "kmeans_scatter"):
+            km = KMeans(n_clusters=k_eff, n_init=10, random_state=42)
+            labels = km.fit_predict(X_in)
+            sil_avg = float(silhouette_score(X_in, labels))
+            if len(fcols) > 2:
+                pca_2d = PCA(n_components=2, random_state=42)
+                pts_2d = pca_2d.fit_transform(X_in)
+                centers_2d = pca_2d.transform(km.cluster_centers_)
+                xlab, ylab = "PC1", "PC2"
+            else:
+                pts_2d = X_in
+                centers_2d = km.cluster_centers_
+                xlab, ylab = fcols[0], fcols[1]
+
+            if viz_mode == "kmeans_silhouette":
+                sil_vals = silhouette_samples(X_in, labels)
+                fig, axes = plt.subplots(1, 2, figsize=(11.6, 4.6))
+                y_lower = 10
+                for i in range(k_eff):
+                    vals_i = np.sort(sil_vals[labels == i])
+                    y_upper = y_lower + len(vals_i)
+                    axes[0].fill_betweenx(
+                        np.arange(y_lower, y_upper),
+                        0,
+                        vals_i,
+                        facecolor=OKABE_ITO[i % len(OKABE_ITO)],
+                        alpha=0.82,
+                    )
+                    axes[0].text(-0.04, y_lower + 0.5 * len(vals_i), str(i), fontsize=9, fontweight="bold")
+                    y_lower = y_upper + 10
+                axes[0].axvline(sil_avg, color="#dc2626", linestyle="--", label=f"TB = {sil_avg:.3f}")
+                axes[0].set_title(f"Biểu đồ Silhouette (k = {k_eff}, TB = {sil_avg:.3f})", fontweight="bold")
+                axes[0].set_xlabel("Hệ số Silhouette")
+                axes[0].set_yticks([])
+                axes[0].legend(frameon=False)
+                _apply_ch3_style(axes[0], "x")
+
+                for i in range(k_eff):
+                    mask = labels == i
+                    axes[1].scatter(pts_2d[mask, 0], pts_2d[mask, 1], color=OKABE_ITO[i % len(OKABE_ITO)], alpha=0.78, label=f"Cụm {i}")
+                axes[1].scatter(centers_2d[:, 0], centers_2d[:, 1], marker="X", s=170, c="#0f172a", edgecolor="white", linewidth=1.4, label="Tâm cụm")
+                axes[1].set_title(f"Gom cụm k-Means (k = {k_eff})", fontweight="bold")
+                axes[1].set_xlabel(xlab)
+                axes[1].set_ylabel(ylab)
+                axes[1].legend(frameon=False)
+                _apply_ch3_style(axes[1], "both")
+            else:
+                fig, ax = plt.subplots(figsize=(7.6, 4.8))
+                for i in range(k_eff):
+                    mask = labels == i
+                    ax.scatter(pts_2d[mask, 0], pts_2d[mask, 1], color=OKABE_ITO[i % len(OKABE_ITO)], alpha=0.78, label=f"Cụm {i}")
+                ax.scatter(centers_2d[:, 0], centers_2d[:, 1], marker="X", s=170, c="#0f172a", edgecolor="white", linewidth=1.4, label="Tâm cụm")
+                ax.set_title(f"Gom cụm k-Means (k = {k_eff}, Silhouette = {sil_avg:.3f})", fontweight="bold")
+                ax.set_xlabel(xlab)
+                ax.set_ylabel(ylab)
+                ax.legend(frameon=False)
+                _apply_ch3_style(ax, "both")
+            plt.tight_layout()
+
+        elif viz_mode == "hac_dendrogram":
+            hac = AgglomerativeClustering(n_clusters=k_eff, linkage=linkage_method)
+            labels = hac.fit_predict(X_in)
+            sil_avg = float(silhouette_score(X_in, labels))
+            Z = hierarchy.linkage(X_in, method=linkage_method)
+            fig, ax = plt.subplots(figsize=(8.6, 4.8))
+            cut_dist = float(0.5 * (Z[-(k_eff - 1), 2] + Z[-k_eff, 2])) if len(Z) >= k_eff else 0.0
+            trunc = {"truncate_mode": "lastp", "p": 30} if len(X_in) > 50 else {}
+            hierarchy.dendrogram(Z, ax=ax, color_threshold=cut_dist, **trunc)
+            if cut_dist > 0:
+                ax.axhline(cut_dist, color="#dc2626", linestyle="--", linewidth=1.3, label=f"Ngưỡng cắt {k_eff} cụm")
+                ax.legend(frameon=False)
+            ax.set_title(f"HAC Dendrogram ({linkage_method}, k = {k_eff}, Silhouette = {sil_avg:.3f})", fontweight="bold")
+            ax.set_ylabel("Khoảng cách gộp cụm")
+            _apply_ch3_style(ax, "y")
+            plt.tight_layout()
+
+        else:  # elbow_silhouette_k
+            max_k = min(9, len(work))
+            k_range = list(range(2, max_k))
+            inertias, sil_scores = [], []
+            for kv in k_range:
+                km_tmp = KMeans(n_clusters=kv, n_init=10, random_state=42)
+                lbl_tmp = km_tmp.fit_predict(X_in)
+                inertias.append(float(km_tmp.inertia_))
+                sil_scores.append(float(silhouette_score(X_in, lbl_tmp)))
+
+            km = KMeans(n_clusters=k_eff, n_init=10, random_state=42)
+            labels = km.fit_predict(X_in)
+            sil_avg = float(silhouette_score(X_in, labels))
+
+            fig, axes = plt.subplots(1, 2, figsize=(11.2, 4.4))
+            axes[0].plot(k_range, inertias, marker="o", color=OKABE_ITO[0], linewidth=2)
+            axes[0].set_title("Phương pháp Elbow (Inertia theo k)", fontweight="bold")
+            axes[0].set_xlabel("Số cụm k")
+            axes[0].set_ylabel("Inertia")
+            _apply_ch3_style(axes[0], "both")
+
+            best_k = k_range[int(np.argmax(sil_scores))]
+            axes[1].plot(k_range, sil_scores, marker="s", color=OKABE_ITO[2], linewidth=2)
+            axes[1].axvline(best_k, color="#dc2626", linestyle="--", alpha=0.75, label=f"Tốt nhất: k={best_k}")
+            axes[1].set_title("Đánh giá Silhouette trung bình theo k", fontweight="bold")
+            axes[1].set_xlabel("Số cụm k")
+            axes[1].set_ylabel("Silhouette Score")
+            axes[1].legend(frameon=False)
+            _apply_ch3_style(axes[1], "both")
+            plt.tight_layout()
+
+        df_out = work.copy()
+        df_out["cluster"] = [f"Cụm {lbl}" for lbl in labels]
+        profile_out = infer_column_profiles(df_out, target_col="cluster")
+        cluster_counts = {str(k_name): int(v_cnt) for k_name, v_cnt in df_out["cluster"].value_counts().sort_index().items()}
+
+        ui = {
+            "kind": "clustering_result",
+            "render_mode": "image",
+            "image_base64": _fig_to_base64(fig),
+            "n_clusters": k_eff,
+            "silhouette_avg": round(sil_avg, 4),
+            "n_samples": int(len(df_out)),
+            "cluster_counts": cluster_counts,
+            "preview": _df_preview_payload(df_out, 8),
+        }
+        mode_short = {"kmeans_silhouette": "k-Means + Silhouette", "kmeans_scatter": "k-Means", "hac_dendrogram": "HAC Dendrogram", "elbow_silhouette_k": "Chọn k (Elbow/Sil)"}.get(viz_mode, viz_mode)
+        subtitle = f"{mode_short} (k={k_eff}, Sil={sil_avg:.2f})"
+        code_ctx = {"feature_cols": fcols, "k_eff": k_eff, "k_range": k_range}
     else:
         raise ValueError(f"Loại widget không hợp lệ: {ntype}")
 
@@ -1556,6 +1841,7 @@ def execute_pipeline(
         "transform_scale": "df_scaled",
         "feature_selection": "df_selected",
         "dim_reduction": "df_reduced",
+        "clustering_viz": "df_cluster",
     }
 
     def next_var(ntype: str, params: dict[str, Any]) -> str:

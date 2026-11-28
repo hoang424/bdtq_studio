@@ -56,6 +56,20 @@ const PRESETS = {
     ],
     selectedId: 'n_pca',
   },
+  clustering_ch4: {
+    nodes: [
+      { id: 'n_src', type: 'data_source', x: 50, y: 170, params: { source_type: 'sample', sample_id: 'iris', auto_strip_empty: false, target_col: 'species', scale_overrides: {} } },
+      { id: 'n_clean', type: 'clean_missing', x: 310, y: 170, params: { drop_empty_unnamed: true, drop_id_cols: true, drop_cols: [], drop_duplicates: true, missing_strategy: 'none', high_missing_thresh: 50 } },
+      { id: 'n_km', type: 'clustering_viz', x: 580, y: 75, params: { viz_mode: 'kmeans_silhouette', n_clusters: 3, linkage_method: 'ward', feature_cols: [], auto_standardize: true } },
+      { id: 'n_hac', type: 'clustering_viz', x: 580, y: 255, params: { viz_mode: 'hac_dendrogram', n_clusters: 3, linkage_method: 'ward', feature_cols: [], auto_standardize: true } },
+    ],
+    edges: [
+      { id: 'e1', source: 'n_src', target: 'n_clean' },
+      { id: 'e2', source: 'n_clean', target: 'n_km' },
+      { id: 'e3', source: 'n_clean', target: 'n_hac' },
+    ],
+    selectedId: 'n_km',
+  },
 };
 
 const state = {

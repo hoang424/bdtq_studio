@@ -234,6 +234,29 @@ export const WIDGET_GROUPS = [
       },
     ],
   },
+  {
+    id: 'clustering',
+    title: '5. Gom cụm mô tả (Ch4.2)',
+    items: [
+      {
+        type: 'clustering_viz',
+        title: 'Gom Cụm & Silhouette',
+        shortDesc: 'k-Means, HAC Dendrogram, Silhouette',
+        chapter: 'Ch4.2',
+        color: '#e11d48',
+        icon: '🧩',
+        hasIn: true,
+        hasOut: true,
+        defaultParams: {
+          viz_mode: 'kmeans_silhouette',
+          n_clusters: 3,
+          linkage_method: 'ward',
+          feature_cols: [],
+          auto_standardize: true,
+        },
+      },
+    ],
+  },
 ];
 
 export const WIDGET_META_MAP = Object.fromEntries(

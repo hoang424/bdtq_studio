@@ -155,6 +155,30 @@ def main() -> None:
     hd_nb = client.post("/api/export-ipynb", json={**hd_graph, "include_outputs": False}).json()["notebook"]
     _exec_notebook_cells(hd_nb)
 
+    # 5b. Verify Clustering (Ch4.2 Slide 54-56): k-Means+Silhouette, k-Means Scatter (2-col), HAC Dendrogram, Elbow+Silhouette
+    cl_graph = {
+        "nodes": [
+            {"id": "src", "type": "data_source", "params": {"source_type": "sample", "sample_id": "iris", "auto_strip_empty": True}},
+            {"id": "km_sil", "type": "clustering_viz", "params": {"viz_mode": "kmeans_silhouette", "n_clusters": 3, "auto_standardize": True}},
+            {"id": "km_2d", "type": "clustering_viz", "params": {"viz_mode": "kmeans_scatter", "n_clusters": 3, "feature_cols": ["petallength", "petalwidth"], "auto_standardize": False}},
+            {"id": "hac", "type": "clustering_viz", "params": {"viz_mode": "hac_dendrogram", "n_clusters": 3, "linkage_method": "ward"}},
+            {"id": "elb", "type": "clustering_viz", "params": {"viz_mode": "elbow_silhouette_k", "n_clusters": 3}},
+        ],
+        "edges": [
+            {"id": "e1", "source": "src", "target": "km_sil"},
+            {"id": "e2", "source": "src", "target": "km_2d"},
+            {"id": "e3", "source": "src", "target": "hac"},
+            {"id": "e4", "source": "src", "target": "elb"},
+        ],
+    }
+    cl_res = client.post("/api/execute", json=cl_graph).json()["nodes"]
+    for nid in ("km_sil", "km_2d", "hac", "elb"):
+        assert cl_res[nid]["status"] == "ok", f"Clustering node {nid} failed: {cl_res[nid]}"
+        assert cl_res[nid]["ui"]["kind"] == "clustering_result"
+        assert cl_res[nid]["ui"]["silhouette_avg"] > 0.3
+    cl_nb = client.post("/api/export-ipynb", json={**cl_graph, "include_outputs": True}).json()["notebook"]
+    _exec_notebook_cells(cl_nb)
+
     # 6. Verify Upload endpoint
     csv_bytes = io.BytesIO(b"cat,val1,val2\nA,10,20\nB,15,30\nA,12,24\nC,19,38\n")
     up = client.post("/api/upload", files={"file": ("test_upload.csv", csv_bytes, "text/csv")})

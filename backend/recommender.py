@@ -196,6 +196,17 @@ def recommend_charts(
                     "preset_params": {"chart_type": "small_multiples", "x_col": x0, "y_col": y0, "facet_col": hue},
                 }
             )
+        if not cat_cols:
+            recs.append(
+                {
+                    "title": "Gom cụm k-Means & Biểu đồ Silhouette",
+                    "mackinlay_rank": "Phân tích Mô tả (Ch4.2)",
+                    "lecture_ref": "Chương 4.2 (Slide 54–56: k-Means Scatter & Silhouette)",
+                    "reason": "Tự động phân nhóm các điểm trên biến định lượng và đánh giá chất lượng tách cụm.",
+                    "widget_type": "clustering_viz",
+                    "preset_params": {"viz_mode": "kmeans_silhouette", "n_clusters": 3, "feature_cols": num_cols},
+                }
+            )
 
     # Case 5: Multiple Categorical (>= 2)
     elif len(cat_cols) >= 2 and not num_cols:

@@ -19,6 +19,10 @@ IMPORT_LINES = {
     "PCA": "from sklearn.decomposition import PCA",
     "TruncatedSVD": "from sklearn.decomposition import TruncatedSVD",
     "LinearDiscriminantAnalysis": "from sklearn.discriminant_analysis import LinearDiscriminantAnalysis",
+    "KMeans": "from sklearn.cluster import KMeans",
+    "AgglomerativeClustering": "from sklearn.cluster import AgglomerativeClustering",
+    "silhouette": "from sklearn.metrics import silhouette_samples, silhouette_score",
+    "hierarchy": "from scipy.cluster import hierarchy",
     "umap": "import umap",
 }
 
@@ -30,11 +34,15 @@ IMPORT_ORDER = [
     "px",
     "go",
     "stats",
+    "hierarchy",
     "StandardScaler",
     "MinMaxScaler",
     "PCA",
     "TruncatedSVD",
     "LinearDiscriminantAnalysis",
+    "KMeans",
+    "AgglomerativeClustering",
+    "silhouette",
     "umap",
 ]
 

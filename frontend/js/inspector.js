@@ -485,6 +485,41 @@ export class InspectorPanel {
           ${multiPills('feature_cols', numCols, p.feature_cols)}
         </div>
       `;
+    } else if (node.type === 'clustering_viz') {
+      html += `
+        <div class="form-field">
+          <label>Chế độ biểu diễn Gom cụm (Ch4.2)</label>
+          <select data-param="viz_mode">
+            <option value="kmeans_silhouette" ${p.viz_mode === 'kmeans_silhouette' ? 'selected' : ''}>k-Means + Silhouette (Slide 54 &amp; 56)</option>
+            <option value="kmeans_scatter" ${p.viz_mode === 'kmeans_scatter' ? 'selected' : ''}>k-Means Scatter + Tâm cụm (Slide 54)</option>
+            <option value="hac_dendrogram" ${p.viz_mode === 'hac_dendrogram' ? 'selected' : ''}>HAC Dendrogram — Cây phân cấp (Slide 55)</option>
+            <option value="elbow_silhouette_k" ${p.viz_mode === 'elbow_silhouette_k' ? 'selected' : ''}>Chọn số cụm k (Elbow &amp; Silhouette)</option>
+          </select>
+        </div>
+        <div class="form-field">
+          <label>Số cụm (k)</label>
+          <input type="number" min="2" max="8" data-param="n_clusters" value="${p.n_clusters ?? 3}" />
+        </div>
+        ${p.viz_mode === 'hac_dendrogram' ? `
+          <div class="form-field">
+            <label>Phương pháp liên kết HAC (Linkage)</label>
+            <select data-param="linkage_method">
+              <option value="ward" ${p.linkage_method === 'ward' ? 'selected' : ''}>Ward (tối thiểu phương sai)</option>
+              <option value="complete" ${p.linkage_method === 'complete' ? 'selected' : ''}>Complete (khoảng cách lớn nhất)</option>
+              <option value="average" ${p.linkage_method === 'average' ? 'selected' : ''}>Average (trung bình)</option>
+              <option value="single" ${p.linkage_method === 'single' ? 'selected' : ''}>Single (gần nhất)</option>
+            </select>
+          </div>
+        ` : ''}
+        <div class="form-field">
+          <label>Chuẩn hóa thang đo trước khi gom cụm</label>
+          <label class="checkbox-row"><input type="checkbox" data-param="auto_standardize" ${p.auto_standardize !== false ? 'checked' : ''} /><span>StandardScaler (khuyên bật)</span></label>
+        </div>
+        <div class="form-field full">
+          <label>Các biến định lượng dùng để gom cụm (để trống = toàn bộ cột số trừ Target)</label>
+          ${multiPills('feature_cols', numCols, p.feature_cols)}
+        </div>
+      `;
     }
 
     html += '</div>';
@@ -656,7 +691,7 @@ export class InspectorPanel {
         ${ui.dropped_cols?.length ? `<div style="font-size:12px;margin-bottom:8px">🗑️ Đã xóa cột: <b>${esc(ui.dropped_cols.join(', '))}</b></div>` : ''}
         ${renderDataTable(ui.preview)}
       `;
-    } else if (ui.kind === 'outlier_result' || ui.kind === 'feature_selection_result' || ui.kind === 'dim_reduction_result' || ui.kind === 'chart') {
+    } else if (ui.kind === 'outlier_result' || ui.kind === 'feature_selection_result' || ui.kind === 'dim_reduction_result' || ui.kind === 'clustering_result' || ui.kind === 'chart') {
       let extraHtml = '';
       if (ui.kind === 'outlier_result') {
         const aff = Object.entries(ui.affected || {}).map(([k, v]) => `${k}: ${v} điểm`).join(' • ');
@@ -665,6 +700,16 @@ export class InspectorPanel {
         extraHtml = `<div style="font-size:12px;margin-bottom:8px">✅ Giữ lại <b>${ui.selected_features.length}</b> thuộc tính: <code>${esc(ui.selected_features.join(', '))}</code></div>`;
       } else if (ui.kind === 'dim_reduction_result' && ui.explained_variance_pct?.length) {
         extraHtml = `<div style="font-size:12px;margin-bottom:8px">📊 Tỷ lệ phương sai giữ lại: <b>${ui.explained_variance_pct.map((v, i) => `Dim${i+1}: ${v}%`).join(' • ')}</b></div>`;
+      } else if (ui.kind === 'clustering_result') {
+        const distTxt = Object.entries(ui.cluster_counts || {}).map(([k, v]) => `${k}: ${v}`).join(' • ');
+        extraHtml = `
+          <div class="kpi-grid">
+            <div class="kpi-card"><div class="kpi-val">${ui.n_clusters}</div><div class="kpi-lbl">Số cụm k</div></div>
+            <div class="kpi-card"><div class="kpi-val" style="color:var(--blue)">${ui.silhouette_avg}</div><div class="kpi-lbl">Silhouette TB</div></div>
+            <div class="kpi-card"><div class="kpi-val">${ui.n_samples}</div><div class="kpi-lbl">Số mẫu</div></div>
+            <div class="kpi-card"><div class="kpi-val" style="font-size:11.5px;line-height:1.35">${esc(distTxt)}</div><div class="kpi-lbl">Kích thước cụm</div></div>
+          </div>
+        `;
       }
 
       if (ui.render_mode === 'plotly' && ui.plotly_json) {
