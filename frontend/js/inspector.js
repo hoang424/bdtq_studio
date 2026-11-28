@@ -1,0 +1,715 @@
+import { WIDGET_META_MAP } from './widgets_meta.js';
+
+const SCALE_OPTIONS = [
+  ['nominal', 'Định danh (Nominal)'],
+  ['ordinal', 'Thứ hạng (Ordinal)'],
+  ['numerical_discrete', 'Định lượng rời rạc'],
+  ['numerical_continuous', 'Định lượng liên tục'],
+  ['datetime', 'Thời gian'],
+  ['id_index', 'Chỉ số / ID'],
+  ['empty', 'Rỗng'],
+];
+
+function esc(str) {
+  return String(str ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+}
+
+function renderDataTable(preview, maxCols = 14) {
+  if (!preview || !preview.columns?.length) return '';
+  const cols = preview.columns.slice(0, maxCols);
+  const rows = preview.rows || [];
+  return `
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join('')}</tr></thead>
+        <tbody>
+          ${rows.map((r) => `<tr>${cols.map((_, i) => `<td>${esc(r[i] ?? '')}</td>`).join('')}</tr>`).join('')}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+export class InspectorPanel {
+  constructor(callbacks) {
+    this.callbacks = callbacks;
+    this.elBadge = document.getElementById('insp-badge');
+    this.elTitle = document.getElementById('insp-title');
+    this.elSubtitle = document.getElementById('insp-subtitle');
+    this.elParams = document.getElementById('insp-params');
+    this.elWarnings = document.getElementById('insp-warnings');
+    this.elOutput = document.getElementById('insp-output');
+    this.elCodeView = document.getElementById('insp-code-view');
+    this.samples = [];
+
+    document.querySelectorAll('.tab-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        const tab = btn.dataset.tab;
+        document.getElementById('tab-config-result').hidden = tab !== 'config-result';
+        document.getElementById('tab-code-cell').hidden = tab !== 'code-cell';
+      });
+    });
+  }
+
+  setSamples(samples) {
+    this.samples = samples || [];
+  }
+
+  render(node, nodeResult) {
+    if (!node) {
+      this.elBadge.textContent = 'BDTQDL';
+      this.elTitle.textContent = 'Chọn một Widget';
+      this.elSubtitle.textContent = 'Bấm vào khối trên sơ đồ để cấu hình & xem kết quả';
+      this.elParams.innerHTML = '<div style="font-size:12.5px;color:#64748b">Chưa chọn widget nào.</div>';
+      this.elWarnings.innerHTML = '';
+      this.elOutput.innerHTML = '';
+      this.elCodeView.innerHTML = '';
+      return;
+    }
+
+    const meta = WIDGET_META_MAP[node.type] || { title: node.type, chapter: 'BDTQDL', shortDesc: '' };
+    this.elBadge.textContent = meta.chapter;
+    this.elTitle.textContent = meta.title;
+    this.elSubtitle.textContent = nodeResult?.subtitle || meta.shortDesc;
+
+    this._renderParamsForm(node, nodeResult);
+    this._renderWarnings(nodeResult);
+    this._renderOutput(node, nodeResult);
+    this._renderCodeTab(nodeResult);
+  }
+
+  _renderParamsForm(node, nodeResult) {
+    const p = node.params || {};
+    const allCols = nodeResult?.available_columns || [];
+    const colProfiles = nodeResult?.column_profiles || [];
+    const numCols = colProfiles.filter((c) => c.scale === 'numerical_continuous' || c.scale === 'numerical_discrete').map((c) => c.name);
+    const catCols = colProfiles.filter((c) => c.scale === 'nominal' || c.scale === 'ordinal').map((c) => c.name);
+    const usableCols = colProfiles.filter((c) => c.scale !== 'empty').map((c) => c.name);
+    const colOpts = (list, current, includeEmpty = false, emptyLabel = '-- Không chọn --') => {
+      const opts = includeEmpty ? [`<option value="">${emptyLabel}</option>`] : [];
+      for (const c of list) {
+        opts.push(`<option value="${esc(c)}" ${c === current ? 'selected' : ''}>${esc(c)}</option>`);
+      }
+      return opts.join('');
+    };
+
+    const multiPills = (name, pool, selectedList) => {
+      const selSet = new Set(selectedList || []);
+      return `
+        <div class="multi-pills" data-multi-key="${name}">
+          ${pool.length ? pool.map((c) => `<span class="col-pill ${selSet.has(c) ? 'active' : ''}" data-col="${esc(c)}">${esc(c)}</span>`).join('') : '<span style="font-size:11.5px;color:#94a3b8">Chưa có cột phù hợp</span>'}
+        </div>
+      `;
+    };
+
+    let html = '<div class="form-grid">';
+
+    if (node.type === 'data_source') {
+      const colsFromProfile = nodeResult?.ui?.profile?.columns || [];
+      const curTarget = p.target_col ?? nodeResult?.ui?.profile?.target_col ?? '';
+      html += `
+        <div class="form-field">
+          <label>Nguồn dữ liệu</label>
+          <select data-param="source_type">
+            <option value="sample" ${p.source_type !== 'upload' ? 'selected' : ''}>Bộ dữ liệu mẫu môn học</option>
+            <option value="upload" ${p.source_type === 'upload' ? 'selected' : ''}>Tải file từ máy (.csv / .xlsx)</option>
+          </select>
+        </div>
+        ${p.source_type === 'upload' ? `
+          <div class="form-field">
+            <label>Chọn file CSV / Excel</label>
+            <input type="file" id="inp-upload-file" accept=".csv,.tsv,.xlsx,.xls" />
+          </div>
+        ` : `
+          <div class="form-field">
+            <label>Bộ dữ liệu thực hành</label>
+            <select data-param="sample_id">
+              ${this.samples.map((s) => `<option value="${s.id}" ${p.sample_id === s.id ? 'selected' : ''}>${esc(s.name)} (${s.chapter_hint})</option>`).join('')}
+            </select>
+          </div>
+        `}
+        <div class="form-field">
+          <label>Biến mục tiêu (Target)</label>
+          <select data-param="target_col">
+            ${colOpts(colsFromProfile.filter((c) => c.scale !== 'empty').map((c) => c.name), curTarget, true, '-- Không chỉ định --')}
+          </select>
+        </div>
+        <div class="form-field">
+          <label>Tùy chọn đọc file</label>
+          <label class="checkbox-row">
+            <input type="checkbox" data-param="auto_strip_empty" ${p.auto_strip_empty ? 'checked' : ''} />
+            <span>Bỏ cột Unnamed rỗng khi đọc</span>
+          </label>
+        </div>
+      `;
+    } else if (node.type === 'data_audit') {
+      html += `<div class="form-field full" style="font-size:12px;color:#475569">Tự động quét lỗi cấu trúc, chất lượng EDA (Ch4.1), thiết kế biểu đồ (Ch2–3) và không gian cao chiều (Ch5). Bấm nút gợi ý bên dưới để tự thả &amp; nối dây Widget.</div>`;
+    } else if (node.type === 'clean_missing') {
+      html += `
+        <div class="form-field">
+          <label>Chiến lược xử lý Missing</label>
+          <select data-param="missing_strategy">
+            <option value="none" ${p.missing_strategy === 'none' ? 'selected' : ''}>Giữ nguyên Missing</option>
+            <option value="impute_median_mode" ${p.missing_strategy === 'impute_median_mode' ? 'selected' : ''}>Điền Median (số) / Mode (chữ)</option>
+            <option value="impute_mean_mode" ${p.missing_strategy === 'impute_mean_mode' ? 'selected' : ''}>Điền Mean (số) / Mode (chữ)</option>
+            <option value="drop_rows" ${p.missing_strategy === 'drop_rows' ? 'selected' : ''}>Xóa các dòng có Missing</option>
+            <option value="fill_constant" ${p.missing_strategy === 'fill_constant' ? 'selected' : ''}>Điền hằng số (0 / Unknown)</option>
+          </select>
+        </div>
+        <div class="form-field">
+          <label>Xóa cột thiếu từ (% trở lên)</label>
+          <input type="number" min="10" max="100" step="5" data-param="high_missing_thresh" value="${p.high_missing_thresh ?? 50}" />
+        </div>
+        <div class="form-field full">
+          <div style="display:flex;gap:14px;flex-wrap:wrap">
+            <label class="checkbox-row"><input type="checkbox" data-param="drop_empty_unnamed" ${p.drop_empty_unnamed !== false ? 'checked' : ''} /><span>Xóa cột Unnamed rỗng</span></label>
+            <label class="checkbox-row"><input type="checkbox" data-param="drop_id_cols" ${p.drop_id_cols !== false ? 'checked' : ''} /><span>Xóa cột chỉ số ID</span></label>
+            <label class="checkbox-row"><input type="checkbox" data-param="drop_duplicates" ${p.drop_duplicates ? 'checked' : ''} /><span>Xóa dòng trùng lặp</span></label>
+          </div>
+        </div>
+        <div class="form-field full">
+          <label>Xóa thêm cột chỉ định (vd: cột trùng thông tin alive, class...)</label>
+          ${multiPills('drop_cols', usableCols, p.drop_cols)}
+        </div>
+      `;
+    } else if (node.type === 'outlier_handler') {
+      html += `
+        <div class="form-field">
+          <label>Cách xử lý ngoại lai IQR</label>
+          <select data-param="method">
+            <option value="clip_iqr" ${p.method === 'clip_iqr' ? 'selected' : ''}>Cắt ngưỡng về rào IQR (Clip)</option>
+            <option value="remove_iqr" ${p.method === 'remove_iqr' ? 'selected' : ''}>Loại bỏ dòng ngoại lai</option>
+          </select>
+        </div>
+        <div class="form-field">
+          <label>Hệ số IQR (mặc định 1.5)</label>
+          <input type="number" min="0.5" max="5" step="0.5" data-param="iqr_factor" value="${p.iqr_factor ?? 1.5}" />
+        </div>
+        <div class="form-field full">
+          <label>Các cột định lượng áp dụng</label>
+          ${multiPills('columns', numCols, p.columns)}
+        </div>
+      `;
+    } else if (node.type === 'transform_scale') {
+      html += `
+        <div class="form-field">
+          <label>Chuẩn hóa (Scaling)</label>
+          <select data-param="scale_method">
+            <option value="none" ${p.scale_method === 'none' ? 'selected' : ''}>Không chuẩn hóa</option>
+            <option value="standard" ${p.scale_method === 'standard' ? 'selected' : ''}>StandardScaler (Z-score)</option>
+            <option value="minmax" ${p.scale_method === 'minmax' ? 'selected' : ''}>MinMaxScaler [0, 1]</option>
+          </select>
+        </div>
+        <div class="form-field">
+          <label>Chia giỏ Binning cho cột (Ch4.1)</label>
+          <select data-param="bin_col">${colOpts(numCols, p.bin_col || '', true, '-- Không chia giỏ --')}</select>
+        </div>
+        <div class="form-field">
+          <label>Kiểu Binning &amp; số giỏ</label>
+          <div style="display:flex;gap:6px">
+            <select data-param="bin_method" style="flex:1">
+              <option value="equal_width" ${p.bin_method !== 'quantile' ? 'selected' : ''}>Đều khoảng (cut)</option>
+              <option value="quantile" ${p.bin_method === 'quantile' ? 'selected' : ''}>Phân vị (qcut)</option>
+            </select>
+            <input type="number" min="2" max="20" data-param="n_bins" value="${p.n_bins ?? 5}" style="width:65px" />
+          </div>
+        </div>
+        <div class="form-field">
+          <label>Biến đổi Log1p (giảm lệch phải)</label>
+          ${multiPills('log_cols', numCols, p.log_cols)}
+        </div>
+        <div class="form-field full">
+          <label>Các cột cần chuẩn hóa (để trống = toàn bộ cột số trừ Target)</label>
+          ${multiPills('scale_cols', numCols, p.scale_cols)}
+        </div>
+      `;
+    } else if (node.type === 'chart_advisor') {
+      html += `
+        <div class="form-field full">
+          <label>Chọn 1 hoặc nhiều cột để Gợi ý biểu đồ chuẩn Ch2–Ch4</label>
+          ${multiPills('selected_cols', usableCols, p.selected_cols)}
+        </div>
+      `;
+    } else if (node.type === 'dist_chart') {
+      html += `
+        <div class="form-field">
+          <label>Loại biểu đồ phân phối</label>
+          <select data-param="chart_type">
+            <option value="histogram" ${p.chart_type === 'histogram' ? 'selected' : ''}>Histogram (Tần số)</option>
+            <option value="kde" ${p.chart_type === 'kde' ? 'selected' : ''}>Density Plot (KDE)</option>
+            <option value="boxplot" ${p.chart_type === 'boxplot' ? 'selected' : ''}>Boxplot (IQR &amp; Outliers)</option>
+            <option value="violin" ${p.chart_type === 'violin' ? 'selected' : ''}>Violin Plot (Đa đỉnh)</option>
+            <option value="strip" ${p.chart_type === 'strip' ? 'selected' : ''}>Strip Chart</option>
+            <option value="ecdf" ${p.chart_type === 'ecdf' ? 'selected' : ''}>ECDF (Tích lũy)</option>
+            <option value="qq" ${p.chart_type === 'qq' ? 'selected' : ''}>Q-Q Plot (Kiểm định chuẩn)</option>
+          </select>
+        </div>
+        <div class="form-field">
+          <label>Biến định lượng (X)</label>
+          <select data-param="x_col">${colOpts(numCols, p.x_col || numCols[0] || '')}</select>
+        </div>
+        <div class="form-field">
+          <label>Phân nhóm (Group / Hue)</label>
+          <select data-param="group_col">${colOpts(catCols, p.group_col || '', true)}</select>
+        </div>
+        <div class="form-field">
+          <label>Số khoảng (Bins)</label>
+          <input type="number" min="3" max="60" data-param="bins" value="${p.bins ?? 15}" />
+        </div>
+        <div class="form-field full">
+          <div style="display:flex;gap:14px;flex-wrap:wrap">
+            <label class="checkbox-row"><input type="checkbox" data-param="log_scale" ${p.log_scale ? 'checked' : ''} /><span>Thang đo Log</span></label>
+            <label class="checkbox-row"><input type="checkbox" data-param="limit_colors" ${p.limit_colors !== false ? 'checked' : ''} /><span>Giới hạn ≤ 5 màu (Ch3)</span></label>
+          </div>
+        </div>
+      `;
+    } else if (node.type === 'amount_chart') {
+      html += `
+        <div class="form-field">
+          <label>Loại biểu đồ Tổng số &amp; Tỷ lệ</label>
+          <select data-param="chart_type">
+            <option value="bar_v" ${p.chart_type === 'bar_v' ? 'selected' : ''}>Bar Chart (Đứng)</option>
+            <option value="bar_h" ${p.chart_type === 'bar_h' ? 'selected' : ''}>Horizontal Bar (Ngang)</option>
+            <option value="dot" ${p.chart_type === 'dot' ? 'selected' : ''}>Dot Plot (Ch2)</option>
+            <option value="grouped_bar" ${p.chart_type === 'grouped_bar' ? 'selected' : ''}>Grouped Bar (2 biến)</option>
+            <option value="stacked_bar" ${p.chart_type === 'stacked_bar' ? 'selected' : ''}>Stacked Bar (2 biến)</option>
+            <option value="pie" ${p.chart_type === 'pie' ? 'selected' : ''}>Pie Chart</option>
+            <option value="donut" ${p.chart_type === 'donut' ? 'selected' : ''}>Donut Chart</option>
+            <option value="treemap" ${p.chart_type === 'treemap' ? 'selected' : ''}>Treemap (Plotly)</option>
+            <option value="parallel_sets" ${p.chart_type === 'parallel_sets' ? 'selected' : ''}>Parallel Sets (Plotly)</option>
+          </select>
+        </div>
+        <div class="form-field">
+          <label>Biến phân loại chính</label>
+          <select data-param="cat_col">${colOpts(usableCols, p.cat_col || catCols[0] || '')}</select>
+        </div>
+        <div class="form-field">
+          <label>Biến phân loại phụ (2 biến / Parallel Sets)</label>
+          <select data-param="subcat_col">${colOpts(catCols, p.subcat_col || '', true)}</select>
+        </div>
+        <div class="form-field">
+          <label>Biến giá trị &amp; Phép tổng hợp</label>
+          <div style="display:flex;gap:6px">
+            <select data-param="val_col" style="flex:1">${colOpts(numCols, p.val_col || '', true, '-- Đếm tần suất --')}</select>
+            <select data-param="agg_func" style="width:92px">
+              <option value="count" ${p.agg_func === 'count' ? 'selected' : ''}>Count</option>
+              <option value="mean" ${p.agg_func === 'mean' ? 'selected' : ''}>Mean</option>
+              <option value="sum" ${p.agg_func === 'sum' ? 'selected' : ''}>Sum</option>
+              <option value="median" ${p.agg_func === 'median' ? 'selected' : ''}>Median</option>
+            </select>
+          </div>
+        </div>
+        ${p.chart_type === 'parallel_sets' ? `
+          <div class="form-field full">
+            <label>Thêm các chiều phân loại cho Parallel Sets</label>
+            ${multiPills('extra_cat_cols', catCols, p.extra_cat_cols)}
+          </div>
+        ` : ''}
+        <div class="form-field full">
+          <div style="display:flex;gap:14px;flex-wrap:wrap">
+            <label class="checkbox-row"><input type="checkbox" data-param="log_scale" ${p.log_scale ? 'checked' : ''} /><span>Thang đo Log</span></label>
+            <label class="checkbox-row"><input type="checkbox" data-param="limit_colors" ${p.limit_colors !== false ? 'checked' : ''} /><span>Gộp nhóm &gt;5 thành 'Khác'</span></label>
+          </div>
+        </div>
+      `;
+    } else if (node.type === 'trend_chart') {
+      html += `
+        <div class="form-field">
+          <label>Loại biểu đồ</label>
+          <select data-param="chart_type">
+            <option value="line" ${p.chart_type === 'line' ? 'selected' : ''}>Line Plot</option>
+            <option value="area_overlap" ${p.chart_type === 'area_overlap' ? 'selected' : ''}>Overlapping Area</option>
+            <option value="area_stacked" ${p.chart_type === 'area_stacked' ? 'selected' : ''}>Stacked Area</option>
+            <option value="stream_wiggle" ${p.chart_type === 'stream_wiggle' ? 'selected' : ''}>Stream Graph (Wiggle)</option>
+            <option value="radar" ${p.chart_type === 'radar' ? 'selected' : ''}>Radar Chart (Polar)</option>
+            <option value="radar_plotly" ${p.chart_type === 'radar_plotly' ? 'selected' : ''}>Radar Tương tác (Plotly)</option>
+          </select>
+        </div>
+        <div class="form-field">
+          <label>Trục X (hoặc Nhóm cho Radar)</label>
+          ${p.chart_type?.startsWith('radar')
+            ? `<select data-param="group_col">${colOpts(catCols, p.group_col || '', true)}</select>`
+            : `<select data-param="x_col">${colOpts(usableCols, p.x_col || '', true, '-- Chỉ số dòng (Index) --')}</select>`
+          }
+        </div>
+        <div class="form-field">
+          <label>Làm trơn SMA (cửa sổ trượt, 0 = tắt)</label>
+          <input type="number" min="0" max="50" data-param="smooth_window" value="${p.smooth_window ?? 0}" />
+        </div>
+        <div class="form-field full">
+          <label>Các biến định lượng (Y / các trục Radar)</label>
+          ${multiPills('y_cols', numCols, p.y_cols)}
+        </div>
+      `;
+    } else if (node.type === 'corr_chart') {
+      html += `
+        <div class="form-field">
+          <label>Loại biểu đồ Tương quan</label>
+          <select data-param="chart_type">
+            <option value="scatter" ${p.chart_type === 'scatter' ? 'selected' : ''}>Scatter Plot</option>
+            <option value="bubble" ${p.chart_type === 'bubble' ? 'selected' : ''}>Bubble Chart (3+ biến)</option>
+            <option value="hexbin" ${p.chart_type === 'hexbin' ? 'selected' : ''}>2D Hexbin (Chống chồng lắp)</option>
+            <option value="heatmap" ${p.chart_type === 'heatmap' ? 'selected' : ''}>Heatmap Correlogram</option>
+            <option value="parallel_coords" ${p.chart_type === 'parallel_coords' ? 'selected' : ''}>Parallel Coordinates</option>
+            <option value="small_multiples" ${p.chart_type === 'small_multiples' ? 'selected' : ''}>Small Multiples (Trellis)</option>
+          </select>
+        </div>
+        ${(p.chart_type === 'heatmap' || p.chart_type === 'parallel_coords') ? `
+          <div class="form-field">
+            <label>${p.chart_type === 'heatmap' ? 'Hệ số tương quan' : 'Cột phân nhóm màu'}</label>
+            ${p.chart_type === 'heatmap' ? `
+              <select data-param="corr_method">
+                <option value="pearson" ${p.corr_method !== 'spearman' ? 'selected' : ''}>Pearson</option>
+                <option value="spearman" ${p.corr_method === 'spearman' ? 'selected' : ''}>Spearman</option>
+              </select>
+            ` : `<select data-param="hue_col">${colOpts(catCols, p.hue_col || '')}</select>`}
+          </div>
+          <div class="form-field full">
+            <label>Các biến định lượng đưa vào ma trận / trục</label>
+            ${multiPills('corr_cols', numCols, p.corr_cols)}
+          </div>
+        ` : `
+          <div class="form-field">
+            <label>Trục X</label>
+            <select data-param="x_col">${colOpts(numCols, p.x_col || numCols[0] || '')}</select>
+          </div>
+          <div class="form-field">
+            <label>Trục Y</label>
+            <select data-param="y_col">${colOpts(numCols, p.y_col || numCols[1] || numCols[0] || '')}</select>
+          </div>
+          <div class="form-field">
+            <label>${p.chart_type === 'small_multiples' ? 'Chia lưới theo cột (Facet)' : 'Phân nhóm màu (Hue)'}</label>
+            <select data-param="${p.chart_type === 'small_multiples' ? 'facet_col' : 'hue_col'}">${colOpts(catCols, (p.chart_type === 'small_multiples' ? p.facet_col : p.hue_col) || '', true)}</select>
+          </div>
+          ${p.chart_type === 'bubble' ? `
+            <div class="form-field">
+              <label>Kích thước bóng (Size)</label>
+              <select data-param="size_col">${colOpts(numCols, p.size_col || numCols[2] || '')}</select>
+            </div>
+          ` : `
+            <div class="form-field">
+              <label>Độ đậm Alpha (chống overplotting)</label>
+              <input type="number" min="0.1" max="1" step="0.05" data-param="alpha" value="${p.alpha ?? 0.75}" />
+            </div>
+          `}
+          <div class="form-field">
+            <label>Jitter (0 - 0.25)</label>
+            <input type="number" min="0" max="0.25" step="0.02" data-param="jitter" value="${p.jitter ?? 0}" />
+          </div>
+          <div class="form-field">
+            <label>Tùy chọn hiển thị</label>
+            <div style="display:flex;gap:10px;flex-wrap:wrap">
+              <label class="checkbox-row"><input type="checkbox" data-param="reg_line" ${p.reg_line ? 'checked' : ''} /><span>Đường hồi quy</span></label>
+              <label class="checkbox-row"><input type="checkbox" data-param="limit_colors" ${p.limit_colors !== false ? 'checked' : ''} /><span>≤ 5 màu</span></label>
+            </div>
+          </div>
+        `}
+      `;
+    } else if (node.type === 'feature_selection') {
+      html += `
+        <div class="form-field">
+          <label>Phương pháp chọn lọc (Ch5.2)</label>
+          <select data-param="method">
+            <option value="anova_f" ${p.method === 'anova_f' ? 'selected' : ''}>ANOVA F-test</option>
+            <option value="mutual_info" ${p.method === 'mutual_info' ? 'selected' : ''}>Mutual Information (MI)</option>
+            <option value="chi2" ${p.method === 'chi2' ? 'selected' : ''}>Chi-square</option>
+            <option value="rfe" ${p.method === 'rfe' ? 'selected' : ''}>RFE (Random Forest)</option>
+            <option value="correlation" ${p.method === 'correlation' ? 'selected' : ''}>Khử đa cộng tuyến (Corr)</option>
+            <option value="variance" ${p.method === 'variance' ? 'selected' : ''}>Ngưỡng phương sai (Variance)</option>
+          </select>
+        </div>
+        <div class="form-field">
+          <label>Biến mục tiêu (Target)</label>
+          <select data-param="target_col">${colOpts(usableCols, p.target_col || '', true)}</select>
+        </div>
+        <div class="form-field">
+          <label>Số thuộc tính giữ lại (k)</label>
+          <input type="number" min="1" max="50" data-param="k_features" value="${p.k_features ?? 5}" />
+        </div>
+        <div class="form-field">
+          <label>Ngưỡng tương quan (Corr)</label>
+          <input type="number" min="0.5" max="0.99" step="0.05" data-param="threshold" value="${p.threshold ?? 0.85}" />
+        </div>
+      `;
+    } else if (node.type === 'dim_reduction') {
+      html += `
+        <div class="form-field">
+          <label>Thuật toán giảm chiều (Ch5.3)</label>
+          <select data-param="algorithm">
+            <option value="pca" ${p.algorithm === 'pca' ? 'selected' : ''}>PCA (Không giám sát, tuyến tính)</option>
+            <option value="truncated_svd" ${p.algorithm === 'truncated_svd' ? 'selected' : ''}>Truncated SVD</option>
+            <option value="umap" ${p.algorithm === 'umap' ? 'selected' : ''}>UMAP (Phi tuyến, bảo toàn lân cận)</option>
+            <option value="lda" ${p.algorithm === 'lda' ? 'selected' : ''}>LDA (Giám sát, giữ thông tin lớp)</option>
+          </select>
+        </div>
+        <div class="form-field">
+          <label>Số chiều chiếu (2D / 3D)</label>
+          <select data-param="n_components">
+            <option value="2" ${Number(p.n_components) !== 3 ? 'selected' : ''}>2D (Khuyên dùng)</option>
+            <option value="3" ${Number(p.n_components) === 3 ? 'selected' : ''}>3D (Tương tác Plotly)</option>
+          </select>
+        </div>
+        <div class="form-field">
+          <label>Tô màu theo nhóm / Target</label>
+          <select data-param="color_col">${colOpts(usableCols, p.color_col || '', true)}</select>
+        </div>
+        <div class="form-field">
+          <label>Chuẩn hóa trước khi chiếu</label>
+          <label class="checkbox-row"><input type="checkbox" data-param="auto_standardize" ${p.auto_standardize !== false ? 'checked' : ''} /><span>StandardScaler (khuyên bật)</span></label>
+        </div>
+        ${p.algorithm === 'umap' ? `
+          <div class="form-field">
+            <label>UMAP Metric (Ch5 Slide 8–12)</label>
+            <select data-param="metric">
+              <option value="manhattan" ${p.metric === 'manhattan' ? 'selected' : ''}>Manhattan (k=1, tốt cho cao chiều)</option>
+              <option value="cosine" ${p.metric === 'cosine' ? 'selected' : ''}>Cosine (tốt cho văn bản/góc)</option>
+              <option value="euclidean" ${p.metric === 'euclidean' ? 'selected' : ''}>Euclidean (k=2)</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label>n_neighbors / min_dist</label>
+            <div style="display:flex;gap:6px">
+              <input type="number" min="2" max="100" data-param="n_neighbors" value="${p.n_neighbors ?? 15}" style="flex:1" />
+              <input type="number" min="0" max="1" step="0.1" data-param="min_dist" value="${p.min_dist ?? 0.5}" style="flex:1" />
+            </div>
+          </div>
+        ` : ''}
+        <div class="form-field full">
+          <label>Các chiều đầu vào (để trống = tất cả cột số)</label>
+          ${multiPills('feature_cols', numCols, p.feature_cols)}
+        </div>
+      `;
+    }
+
+    html += '</div>';
+    this.elParams.innerHTML = html;
+
+    // Bind change handlers
+    this.elParams.querySelectorAll('[data-param]').forEach((el) => {
+      el.addEventListener('change', () => {
+        const key = el.dataset.param;
+        let val;
+        if (el.type === 'checkbox') val = el.checked;
+        else if (el.type === 'number') val = Number(el.value);
+        else val = el.value;
+        this.callbacks.onParamChange(node.id, key, val);
+      });
+    });
+
+    this.elParams.querySelectorAll('.multi-pills').forEach((wrap) => {
+      const key = wrap.dataset.multiKey;
+      wrap.querySelectorAll('.col-pill').forEach((pill) => {
+        pill.addEventListener('click', () => {
+          pill.classList.toggle('active');
+          const selected = [...wrap.querySelectorAll('.col-pill.active')].map((x) => x.dataset.col);
+          this.callbacks.onParamChange(node.id, key, selected);
+        });
+      });
+    });
+
+    const uploadInp = this.elParams.querySelector('#inp-upload-file');
+    if (uploadInp) {
+      uploadInp.addEventListener('change', () => {
+        if (uploadInp.files?.[0]) {
+          this.callbacks.onUploadFile(node.id, uploadInp.files[0]);
+        }
+      });
+    }
+  }
+
+  _renderWarnings(nodeResult) {
+    const warns = nodeResult?.warnings || [];
+    if (!warns.length) {
+      this.elWarnings.innerHTML = '';
+      return;
+    }
+    this.elWarnings.innerHTML = warns
+      .map((w) => `<div class="warning-box">⚠️ <b>Nguyên tắc BDTQDL:</b> ${esc(w)}</div>`)
+      .join('');
+  }
+
+  _renderOutput(node, nodeResult) {
+    if (!nodeResult || nodeResult.status === 'idle') {
+      this.elOutput.innerHTML = '<div class="warning-box">🔗 Hãy nối dây đầu ra của một khối dữ liệu vào đầu vào khối này để chạy.</div>';
+      return;
+    }
+    if (nodeResult.status === 'error') {
+      this.elOutput.innerHTML = `<div class="error-box">❌ <b>Lỗi:</b> ${esc(nodeResult.error || 'Không thể thực thi khối.')}</div>`;
+      return;
+    }
+
+    const ui = nodeResult.ui || {};
+    if (ui.kind === 'data_overview') {
+      const prof = ui.profile;
+      const overrides = node.params?.scale_overrides || {};
+      this.elOutput.innerHTML = `
+        <div class="kpi-grid">
+          <div class="kpi-card"><div class="kpi-val">${prof.n_rows}</div><div class="kpi-lbl">Số dòng</div></div>
+          <div class="kpi-card"><div class="kpi-val">${prof.n_cols}</div><div class="kpi-lbl">Số cột</div></div>
+          <div class="kpi-card"><div class="kpi-val">${prof.columns.filter((c) => c.scale.startsWith('numerical')).length}</div><div class="kpi-lbl">Biến định lượng</div></div>
+          <div class="kpi-card"><div class="kpi-val">${prof.columns.filter((c) => c.scale === 'nominal' || c.scale === 'ordinal').length}</div><div class="kpi-lbl">Biến phân loại</div></div>
+        </div>
+        <div style="font-size:12.5px;font-weight:700;margin-bottom:4px">Phân loại thang đo theo Chương 1 (có thể chỉnh lại):</div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>Cột</th><th>Thang đo (Ch1)</th><th>Thiếu</th><th>Duy nhất</th><th>Mẫu</th></tr></thead>
+            <tbody>
+              ${prof.columns.map((c) => `
+                <tr>
+                  <td><b>${esc(c.name)}</b> ${c.role === 'target' ? '<span class="chapter-badge">Target</span>' : ''}</td>
+                  <td>
+                    <select class="scale-override-sel" data-col="${esc(c.name)}" style="font-size:11.5px;padding:2px 4px">
+                      ${SCALE_OPTIONS.map(([val, lbl]) => `<option value="${val}" ${(overrides[c.name] || c.scale) === val ? 'selected' : ''}>${lbl}</option>`).join('')}
+                    </select>
+                  </td>
+                  <td>${c.missing_pct}%</td>
+                  <td>${c.n_unique}</td>
+                  <td>${esc((c.sample_values || []).join(', '))}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+        <div style="font-size:12.5px;font-weight:700;margin-bottom:4px">10 dòng dữ liệu đầu tiên:</div>
+        ${renderDataTable(ui.preview)}
+      `;
+      this.elOutput.querySelectorAll('.scale-override-sel').forEach((sel) => {
+        sel.addEventListener('change', () => {
+          const next = { ...(node.params?.scale_overrides || {}), [sel.dataset.col]: sel.value };
+          this.callbacks.onParamChange(node.id, 'scale_overrides', next);
+        });
+      });
+    } else if (ui.kind === 'audit_report') {
+      const st = ui.stats || {};
+      const findings = ui.findings || [];
+      this.elOutput.innerHTML = `
+        <div class="kpi-grid">
+          <div class="kpi-card"><div class="kpi-val" style="color:var(--red)">${st.high_issues ?? 0}</div><div class="kpi-lbl">Lỗi nghiêm trọng</div></div>
+          <div class="kpi-card"><div class="kpi-val" style="color:var(--amber)">${st.medium_issues ?? 0}</div><div class="kpi-lbl">Cảnh báo</div></div>
+          <div class="kpi-card"><div class="kpi-val">${st.missing_cells ?? 0}</div><div class="kpi-lbl">Ô thiếu (Missing)</div></div>
+          <div class="kpi-card"><div class="kpi-val">${st.duplicate_rows ?? 0}</div><div class="kpi-lbl">Dòng trùng lặp</div></div>
+        </div>
+        ${findings.length === 0 ? '<div class="finding-card">🎉 Bộ dữ liệu sạch đẹp, không phát hiện vấn đề nghiêm trọng!</div>' : ''}
+        ${findings.map((f, fIdx) => `
+          <div class="finding-card sev-${f.severity}">
+            <div class="finding-head">
+              <div class="finding-title">${esc(f.title)}</div>
+              <span class="sev-tag">${f.severity === 'high' ? 'Ưu tiên cao' : f.severity === 'medium' ? 'Cần lưu ý' : 'Gợi ý'}</span>
+            </div>
+            ${f.metric_summary ? `<div class="finding-metric">📌 Chi tiết: ${esc(f.metric_summary)}</div>` : ''}
+            <div class="finding-ref">📚 ${esc(f.lecture_ref)}</div>
+            <div class="finding-theory">${esc(f.theory_explanation)}</div>
+            ${f.quick_actions?.length ? `
+              <div class="finding-actions">
+                ${f.quick_actions.map((act, aIdx) => `
+                  <button class="btn-quick" data-fidx="${fIdx}" data-aidx="${aIdx}">⚡ ${esc(act.label)}</button>
+                `).join('')}
+              </div>
+            ` : ''}
+          </div>
+        `).join('')}
+      `;
+      this.elOutput.querySelectorAll('.btn-quick').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const act = findings[Number(btn.dataset.fidx)].quick_actions[Number(btn.dataset.aidx)];
+          this.callbacks.onSpawnQuickAction(node.id, act.widget_type, act.preset_params);
+        });
+      });
+    } else if (ui.kind === 'chart_advisor') {
+      const recs = ui.recommendations || [];
+      this.elOutput.innerHTML = `
+        <div style="font-size:12.5px;margin-bottom:10px;color:#334155">${esc(ui.summary)}</div>
+        ${recs.map((r, idx) => `
+          <div class="finding-card sev-info">
+            <div class="finding-head">
+              <div class="finding-title">${esc(r.title)}</div>
+              <span class="sev-tag">${esc(r.mackinlay_rank)}</span>
+            </div>
+            <div class="finding-ref">📚 ${esc(r.lecture_ref)}</div>
+            <div class="finding-theory">${esc(r.reason)}</div>
+            <div class="finding-actions">
+              <button class="btn-quick" data-rec-idx="${idx}">⚡ Tạo nhanh Widget biểu đồ này</button>
+            </div>
+          </div>
+        `).join('')}
+      `;
+      this.elOutput.querySelectorAll('[data-rec-idx]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const rec = recs[Number(btn.dataset.recIdx)];
+          this.callbacks.onSpawnQuickAction(node.id, rec.widget_type, rec.preset_params);
+        });
+      });
+    } else if (ui.kind === 'table_transform') {
+      this.elOutput.innerHTML = `
+        <div class="kpi-grid">
+          <div class="kpi-card"><div class="kpi-val">${ui.before_shape[0]}×${ui.before_shape[1]}</div><div class="kpi-lbl">Trước xử lý</div></div>
+          <div class="kpi-card"><div class="kpi-val" style="color:var(--green)">${ui.after_shape[0]}×${ui.after_shape[1]}</div><div class="kpi-lbl">Sau xử lý</div></div>
+          <div class="kpi-card"><div class="kpi-val">${ui.before_missing}</div><div class="kpi-lbl">Missing trước</div></div>
+          <div class="kpi-card"><div class="kpi-val" style="color:var(--green)">${ui.after_missing}</div><div class="kpi-lbl">Missing sau</div></div>
+        </div>
+        ${ui.dropped_cols?.length ? `<div style="font-size:12px;margin-bottom:8px">🗑️ Đã xóa cột: <b>${esc(ui.dropped_cols.join(', '))}</b></div>` : ''}
+        ${renderDataTable(ui.preview)}
+      `;
+    } else if (ui.kind === 'outlier_result' || ui.kind === 'feature_selection_result' || ui.kind === 'dim_reduction_result' || ui.kind === 'chart') {
+      let extraHtml = '';
+      if (ui.kind === 'outlier_result') {
+        const aff = Object.entries(ui.affected || {}).map(([k, v]) => `${k}: ${v} điểm`).join(' • ');
+        extraHtml = `<div style="font-size:12px;margin-bottom:8px">Số dòng: <b>${ui.before_rows} → ${ui.after_rows}</b>${aff ? ` | ${esc(aff)}` : ''}</div>`;
+      } else if (ui.kind === 'feature_selection_result') {
+        extraHtml = `<div style="font-size:12px;margin-bottom:8px">✅ Giữ lại <b>${ui.selected_features.length}</b> thuộc tính: <code>${esc(ui.selected_features.join(', '))}</code></div>`;
+      } else if (ui.kind === 'dim_reduction_result' && ui.explained_variance_pct?.length) {
+        extraHtml = `<div style="font-size:12px;margin-bottom:8px">📊 Tỷ lệ phương sai giữ lại: <b>${ui.explained_variance_pct.map((v, i) => `Dim${i+1}: ${v}%`).join(' • ')}</b></div>`;
+      }
+
+      if (ui.render_mode === 'plotly' && ui.plotly_json) {
+        this.elOutput.innerHTML = `${extraHtml}<div class="chart-frame"><div id="plotly-live" style="width:100%;height:450px"></div></div>`;
+        if (window.Plotly) {
+          window.Plotly.newPlot('plotly-live', ui.plotly_json.data, ui.plotly_json.layout || {}, { responsive: true });
+        }
+      } else if (ui.image_base64) {
+        this.elOutput.innerHTML = `
+          ${extraHtml}
+          <div class="chart-frame">
+            <img src="data:image/png;base64,${ui.image_base64}" alt="Biểu đồ trực quan" />
+            <div class="chart-actions">
+              <a class="btn btn-ghost btn-sm" download="${node.type}.png" href="data:image/png;base64,${ui.image_base64}">⬇ Tải ảnh PNG</a>
+            </div>
+          </div>
+          ${ui.preview ? `<div style="margin-top:10px">${renderDataTable(ui.preview)}</div>` : ''}
+        `;
+      }
+    }
+  }
+
+  _renderCodeTab(nodeResult) {
+    const cp = nodeResult?.cell_preview;
+    if (!cp || !cp.code) {
+      this.elCodeView.innerHTML = '<div style="font-size:12.5px;color:#64748b">Widget này chưa sinh code (hoặc chưa được nối dữ liệu).</div>';
+      return;
+    }
+    this.elCodeView.innerHTML = `
+      ${cp.markdown ? `<div class="md-preview">${esc(cp.markdown)}</div>` : ''}
+      <div class="code-block-wrap">
+        <div class="code-block-head">
+          <span>Python Cell (tương ứng 1 cell trong .ipynb)</span>
+          <button class="btn btn-ghost btn-sm" id="btn-copy-cell">Copy Code</button>
+        </div>
+        <pre><code>${esc(cp.code)}</code></pre>
+      </div>
+    `;
+    const copyBtn = this.elCodeView.querySelector('#btn-copy-cell');
+    if (copyBtn) {
+      copyBtn.addEventListener('click', () => {
+        navigator.clipboard.writeText(cp.code);
+        copyBtn.textContent = 'Đã copy ✓';
+        setTimeout(() => { copyBtn.textContent = 'Copy Code'; }, 1400);
+      });
+    }
+  }
+}

@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BDTQDL Studio — Trực quan Dữ liệu &amp; Xuất Notebook</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+  <script src="/vendor/plotly.min.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo">🍊</div>
+      <div>
+        <div class="brand-title">BDTQDL Studio</div>
+        <div class="brand-sub">Kéo-thả chuẩn Orange • Lý thuyết BDTQDL 2026 • Xuất .ipynb sạch</div>
+      </div>
+    </div>
+
+    <div class="toolbar-actions">
+      <div class="preset-group">
+        <label for="preset-select">Mẫu nhanh:</label>
+        <select id="preset-select">
+          <option value="titanic_audit">1. Khám phá &amp; Bắt bệnh Titanic (Ch1–Ch4.1)</option>
+          <option value="iris_visual">2. Trực quan Iris chuẩn thiết kế (Ch2–Ch3)</option>
+          <option value="highdim_12f">3. Giảm chiều 12f: PCA, UMAP &amp; LDA (Ch5)</option>
+        </select>
+        <button id="btn-load-preset" class="btn btn-ghost" title="Nạp sơ đồ mẫu">Nạp mẫu</button>
+      </div>
+
+      <div class="divider"></div>
+
+      <button id="btn-auto-layout" class="btn btn-ghost" title="Sắp xếp lại vị trí các node gọn đẹp">Sắp xếp sơ đồ</button>
+      <button id="btn-save-flow" class="btn btn-ghost" title="Lưu sơ đồ luồng (.json)">Lưu (.json)</button>
+      <label class="btn btn-ghost file-btn" title="Mở sơ đồ đã lưu">
+        Mở (.json)
+        <input id="input-load-flow" type="file" accept=".json" hidden />
+      </label>
+
+      <div class="divider"></div>
+
+      <label class="toggle-output" title="Nhúng sẵn bảng số liệu và ảnh biểu đồ vào từng cell trong file .ipynb">
+        <input type="checkbox" id="chk-include-outputs" checked />
+        <span>Kèm Output</span>
+      </label>
+      <button id="btn-preview-nb" class="btn btn-secondary">Xem Notebook</button>
+      <button id="btn-export-ipynb" class="btn btn-primary">⬇ Xuất file .ipynb</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- Left Toolbox -->
+    <aside class="toolbox">
+      <div class="toolbox-search">
+        <input id="toolbox-filter" type="search" placeholder="Tìm widget (PCA, UMAP, Scatter...)" />
+      </div>
+      <div id="toolbox-groups" class="toolbox-groups"></div>
+      <div class="toolbox-tip">
+        💡 <b>Mẹo:</b> Kéo widget thả vào vùng vẽ, hoặc bấm thẳng vào widget để tự nối tiếp sau node đang chọn.
+      </div>
+    </aside>
+
+    <!-- Center Node-and-Wire Canvas -->
+    <section class="canvas-pane" id="canvas-pane">
+      <div class="canvas-hud">
+        <button id="btn-zoom-out" class="hud-btn" title="Thu nhỏ">−</button>
+        <span id="zoom-label" class="zoom-label">100%</span>
+        <button id="btn-zoom-in" class="hud-btn" title="Phóng to">+</button>
+        <button id="btn-zoom-fit" class="hud-btn" title="Thu phóng vừa toàn bộ sơ đồ">Vừa khung</button>
+        <button id="btn-zoom-reset" class="hud-btn" title="Đặt lại khung nhìn">1:1</button>
+        <span class="hud-hint">Kéo nền để di chuyển • Cuộn chuột để zoom • Kéo từ ● ra ● để nối dây</span>
+      </div>
+
+      <div id="canvas-viewport" class="canvas-viewport">
+        <div id="canvas-world" class="canvas-world">
+          <svg id="wire-layer" class="wire-layer">
+            <defs>
+              <marker id="arrow-head" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"></path>
+              </marker>
+            </defs>
+            <g id="wires-group"></g>
+            <path id="wire-preview" class="wire-preview" d="" hidden></path>
+          </svg>
+          <div id="nodes-layer" class="nodes-layer"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Resize Handle -->
+    <div id="panel-resizer" class="panel-resizer" title="Kéo để đổi độ rộng ngăn phải"></div>
+
+    <!-- Right Inspector Side Panel -->
+    <aside class="inspector" id="inspector">
+      <div class="inspector-header">
+        <div class="inspector-title-wrap">
+          <span id="insp-badge" class="chapter-badge">Ch1</span>
+          <div>
+            <h2 id="insp-title">Chọn một Widget</h2>
+            <div id="insp-subtitle" class="insp-subtitle">Bấm vào khối trên sơ đồ để cấu hình &amp; xem kết quả</div>
+          </div>
+        </div>
+        <div class="inspector-header-actions">
+          <button id="btn-toggle-expand" class="btn btn-ghost btn-sm" title="Phóng to / Thu gọn ngăn phải">⤢ Phóng to</button>
+        </div>
+      </div>
+
+      <div class="inspector-tabs">
+        <button class="tab-btn active" data-tab="config-result">Thiết lập &amp; Kết quả</button>
+        <button class="tab-btn" data-tab="code-cell">Code Cell (.ipynb)</button>
+      </div>
+
+      <div id="tab-config-result" class="inspector-body">
+        <div id="insp-params" class="insp-params"></div>
+        <div id="insp-warnings" class="insp-warnings"></div>
+        <div id="insp-output" class="insp-output"></div>
+      </div>
+
+      <div id="tab-code-cell" class="inspector-body" hidden>
+        <div id="insp-code-view" class="code-view"></div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Full Notebook Preview Modal -->
+  <div id="nb-modal" class="modal-backdrop" hidden>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div>
+          <h3>Xem trước Jupyter Notebook (.ipynb)</h3>
+          <div id="nb-modal-meta" class="modal-meta"></div>
+        </div>
+        <div class="modal-actions">
+          <button id="btn-modal-download" class="btn btn-primary btn-sm">⬇ Tải file .ipynb</button>
+          <button id="btn-modal-close" class="btn btn-ghost btn-sm">Đóng ✕</button>
+        </div>
+      </div>
+      <div id="nb-modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container"></div>
+
+  <script type="module" src="/static/js/app.js"></script>
+</body>
+</html>
