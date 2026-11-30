@@ -1049,3 +1049,32 @@ table.data-table th {
   border-radius: 999px;
   white-space: nowrap;
 }
+
+/* Segmented Output Mode Switch (Bảng / Biểu đồ / Cả hai) */
+.mode-switch {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.mode-btn {
+  padding: 7px 8px;
+  border: 1.5px solid var(--border-strong);
+  background: #fff;
+  border-radius: 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #334155;
+  cursor: pointer;
+  transition: all 0.14s;
+  text-align: center;
+}
+.mode-btn:hover {
+  border-color: #94a3b8;
+  background: #f8fafc;
+}
+.mode-btn.active {
+  border-color: var(--orange);
+  background: #fff7ed;
+  color: var(--orange-dark);
+  box-shadow: 0 0 0 2px rgba(249, 115, 22, 0.14);
+}

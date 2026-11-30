@@ -426,6 +426,47 @@ def main() -> None:
     assert audit_res["bub_auto"]["resolved_params"]["size_col"] in ("bmi", "children")
     _exec_notebook_cells(client.post("/api/export-ipynb", json=audit_graph).json()["notebook"])
 
+    # 14. Verify error_viz widget (6 error types x table / chart / both modes & notebook export)
+    err_graph = {
+        "nodes": [
+            {"id": "tit", "type": "data_source", "params": {"source_type": "sample", "sample_id": "titanic"}},
+            {"id": "ev_over_both", "type": "error_viz", "params": {"error_type": "overview", "output_mode": "both"}},
+            {"id": "ev_miss_tbl", "type": "error_viz", "params": {"error_type": "missing", "output_mode": "table"}},
+            {"id": "ev_miss_cht", "type": "error_viz", "params": {"error_type": "missing", "output_mode": "chart"}},
+            {"id": "ev_out_box", "type": "error_viz", "params": {"error_type": "outliers", "output_mode": "both", "outlier_rule": "iqr", "outlier_chart_style": "boxplot", "columns": ["age", "fare"]}},
+            {"id": "ev_imb_both", "type": "error_viz", "params": {"error_type": "imbalance", "output_mode": "both", "target_col": "survived"}},
+            {"id": "ev_skw_cht", "type": "error_viz", "params": {"error_type": "skewness", "output_mode": "chart", "columns": ["fare", "age"]}},
+            {"id": "ir", "type": "data_source", "params": {"source_type": "sample", "sample_id": "iris", "auto_strip_empty": False}},
+            {"id": "ev_dup_both", "type": "error_viz", "params": {"error_type": "duplicates", "output_mode": "both"}},
+            {"id": "dx", "type": "data_source", "params": {"source_type": "sample", "sample_id": "dem_xe", "sep_mode": "whitespace", "has_header": False, "col_names": "so_xe"}},
+            {"id": "ev_out_3s", "type": "error_viz", "params": {"error_type": "outliers", "output_mode": "both", "outlier_rule": "3sigma", "outlier_chart_style": "scatter", "columns": ["so_xe"]}},
+        ],
+        "edges": [
+            {"id": "e1", "source": "tit", "target": "ev_over_both"},
+            {"id": "e2", "source": "tit", "target": "ev_miss_tbl"},
+            {"id": "e3", "source": "tit", "target": "ev_miss_cht"},
+            {"id": "e4", "source": "tit", "target": "ev_out_box"},
+            {"id": "e5", "source": "tit", "target": "ev_imb_both"},
+            {"id": "e6", "source": "tit", "target": "ev_skw_cht"},
+            {"id": "e7", "source": "ir", "target": "ev_dup_both"},
+            {"id": "e8", "source": "dx", "target": "ev_out_3s"},
+        ],
+    }
+    err_res = client.post("/api/execute", json=err_graph).json()["nodes"]
+    for nid in ("ev_over_both", "ev_miss_tbl", "ev_miss_cht", "ev_out_box", "ev_imb_both", "ev_skw_cht", "ev_dup_both", "ev_out_3s"):
+        assert err_res[nid]["status"] == "ok", f"ErrorViz node {nid} failed: {err_res[nid]}"
+    assert err_res["ev_miss_tbl"]["ui"]["table"] is not None
+    assert err_res["ev_miss_tbl"]["ui"]["image_base64"] is None
+    assert "plt." not in err_res["ev_miss_tbl"]["cell_preview"]["code"]
+    assert err_res["ev_miss_cht"]["ui"]["table"] is None
+    assert err_res["ev_miss_cht"]["ui"]["image_base64"] is not None
+    assert err_res["ev_skw_cht"]["ui"]["table"] is None and err_res["ev_skw_cht"]["ui"]["image_base64"]
+    assert err_res["ev_over_both"]["ui"]["table"] and err_res["ev_over_both"]["ui"]["image_base64"]
+    assert err_res["ev_dup_both"]["ui"]["extra_table"] is not None
+    assert "3-Sigma" in err_res["ev_out_3s"]["subtitle"]
+    err_nb_resp = client.post("/api/export-ipynb", json={**err_graph, "include_outputs": True}).json()
+    _exec_notebook_cells(err_nb_resp["notebook"])
+
     print("ALL CHECKS PASSED")
 
 

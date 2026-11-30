@@ -1,6 +1,6 @@
-import { WIDGET_GROUPS, WIDGET_META_MAP } from './widgets_meta.js?v=7';
-import { NodeCanvas } from './canvas.js?v=7';
-import { InspectorPanel } from './inspector.js?v=7';
+import { WIDGET_GROUPS, WIDGET_META_MAP } from './widgets_meta.js?v=8';
+import { NodeCanvas } from './canvas.js?v=8';
+import { InspectorPanel } from './inspector.js?v=8';
 
 function uid(prefix = 'n') {
   return `${prefix}_${Math.random().toString(36).slice(2, 8)}`;
@@ -94,13 +94,15 @@ const PRESETS = {
   },
   titanic_audit: {
     nodes: [
-      { id: 'n_src', type: 'data_source', x: 60, y: 150, params: { source_type: 'sample', sample_id: 'titanic', auto_strip_empty: false, target_col: 'survived', scale_overrides: {} } },
-      { id: 'n_audit', type: 'data_audit', x: 330, y: 150, params: {} },
+      { id: 'n_src', type: 'data_source', x: 60, y: 165, params: { source_type: 'sample', sample_id: 'titanic', auto_strip_empty: false, target_col: 'survived', scale_overrides: {} } },
+      { id: 'n_audit', type: 'data_audit', x: 340, y: 80, params: {} },
+      { id: 'n_err', type: 'error_viz', x: 340, y: 245, params: { error_type: 'overview', output_mode: 'both', outlier_rule: 'iqr', outlier_chart_style: 'boxplot' } },
     ],
     edges: [
       { id: 'e1', source: 'n_src', target: 'n_audit' },
+      { id: 'e2', source: 'n_src', target: 'n_err' },
     ],
-    selectedId: 'n_audit',
+    selectedId: 'n_err',
   },
   iris_visual: {
     nodes: [

@@ -109,7 +109,12 @@ def run_data_audit(df: pd.DataFrame, profile: dict[str, Any]) -> dict[str, Any]:
                         "label": "Tạo Widget Làm sạch (Xóa dòng trùng)",
                         "widget_type": "clean_missing",
                         "preset_params": {"drop_duplicates": True},
-                    }
+                    },
+                    {
+                        "label": "Kiểm tra Trùng lặp (Bảng & Biểu đồ)",
+                        "widget_type": "error_viz",
+                        "preset_params": {"error_type": "duplicates", "output_mode": "both"},
+                    },
                 ],
             }
         )
@@ -145,7 +150,12 @@ def run_data_audit(df: pd.DataFrame, profile: dict[str, Any]) -> dict[str, Any]:
                             "missing_strategy": "impute_median_mode",
                             "high_missing_thresh": 50.0,
                         },
-                    }
+                    },
+                    {
+                        "label": "Kiểm tra Missing (Bảng & Biểu đồ)",
+                        "widget_type": "error_viz",
+                        "preset_params": {"error_type": "missing", "output_mode": "both"},
+                    },
                 ],
             }
         )
@@ -182,6 +192,16 @@ def run_data_audit(df: pd.DataFrame, profile: dict[str, Any]) -> dict[str, Any]:
                     "gây méo thang trục tuyến tính và làm sai hướng thành phần chính PCA."
                 ),
                 "quick_actions": [
+                    {
+                        "label": "Kiểm tra Ngoại lai (Bảng & Biểu đồ)",
+                        "widget_type": "error_viz",
+                        "preset_params": {
+                            "error_type": "outliers",
+                            "output_mode": "both",
+                            "outlier_rule": "iqr",
+                            "columns": outlier_cols[:4],
+                        },
+                    },
                     {
                         "label": f"Vẽ Boxplot ({outlier_cols[0]})",
                         "widget_type": "dist_chart",
@@ -226,6 +246,15 @@ def run_data_audit(df: pd.DataFrame, profile: dict[str, Any]) -> dict[str, Any]:
         can_log = bool(df[col0].dropna().min() >= 0)
         actions = [
             {
+                "label": "Kiểm tra Độ lệch (Bảng & Biểu đồ)",
+                "widget_type": "error_viz",
+                "preset_params": {
+                    "error_type": "skewness",
+                    "output_mode": "both",
+                    "columns": skewed_cols[:6],
+                },
+            },
+            {
                 "label": f"Vẽ Density/Histogram ({col0})",
                 "widget_type": "dist_chart",
                 "preset_params": {
@@ -233,7 +262,7 @@ def run_data_audit(df: pd.DataFrame, profile: dict[str, Any]) -> dict[str, Any]:
                     "x_col": col0,
                     "title": f"Phân phối lệch của {col0}",
                 },
-            }
+            },
         ]
         if can_log:
             actions.append(
@@ -350,6 +379,15 @@ def run_data_audit(df: pd.DataFrame, profile: dict[str, Any]) -> dict[str, Any]:
                         ),
                         "quick_actions": [
                             {
+                                "label": "Kiểm tra Mất cân bằng (Bảng & Biểu đồ)",
+                                "widget_type": "error_viz",
+                                "preset_params": {
+                                    "error_type": "imbalance",
+                                    "output_mode": "both",
+                                    "target_col": target_col,
+                                },
+                            },
+                            {
                                 "label": f"Vẽ Bar phân bố Target ({target_col})",
                                 "widget_type": "amount_chart",
                                 "preset_params": {
@@ -357,7 +395,7 @@ def run_data_audit(df: pd.DataFrame, profile: dict[str, Any]) -> dict[str, Any]:
                                     "cat_col": target_col,
                                     "title": f"Phân bố các lớp của biến mục tiêu {target_col}",
                                 },
-                            }
+                            },
                         ],
                     }
                 )

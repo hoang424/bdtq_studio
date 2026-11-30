@@ -1,4 +1,4 @@
-import { WIDGET_META_MAP } from './widgets_meta.js?v=7';
+import { WIDGET_META_MAP } from './widgets_meta.js?v=8';
 
 const SCALE_OPTIONS = [
   ['nominal', 'Định danh (Nominal)'],
@@ -132,7 +132,7 @@ export class InspectorPanel {
       </div>
     `;
 
-    const buildCategorizedPicker = (labelTitle, currentType, groupsSpec, hintBanner) => {
+    const buildCategorizedPicker = (labelTitle, currentType, groupsSpec, hintBanner, paramKey = 'chart_type', badgeLabel = '★ Phù hợp') => {
       const allItems = groupsSpec.flatMap((g) => g.items);
       const currentItem = allItems.find((it) => it.id === currentType) || allItems[0];
       return `
@@ -140,7 +140,7 @@ export class InspectorPanel {
           <label>${labelTitle}</label>
           <div class="chart-picker-wrap">
             <div class="chart-picker-head">
-              <span class="chart-picker-current">Đang chọn: <b>${esc(currentItem?.label || currentType)}</b>${currentItem?.fit ? ' <span class="fit-badge">★ Phù hợp</span>' : ''}</span>
+              <span class="chart-picker-current">Đang chọn: <b>${esc(currentItem?.label || currentType)}</b>${currentItem?.fit ? ` <span class="fit-badge">${esc(badgeLabel)}</span>` : ''}</span>
               <button type="button" id="btn-toggle-picker" class="chart-picker-toggle">${this._pickerCollapsed ? 'Đổi loại ▾' : 'Thu gọn ▲'}</button>
             </div>
             <div class="chart-picker-body" ${this._pickerCollapsed ? 'hidden' : ''}>
@@ -150,10 +150,10 @@ export class InspectorPanel {
                   <div class="chart-cat-title">${esc(g.title)}</div>
                   <div class="chart-card-grid">
                     ${g.items.map((it) => `
-                      <button type="button" class="chart-card ${it.id === currentType ? 'active' : ''}" data-chart-pick="${esc(it.id)}">
+                      <button type="button" class="chart-card ${it.id === currentType ? 'active' : ''}" data-chart-pick="${esc(it.id)}" data-pick-key="${esc(paramKey)}">
                         <div class="chart-card-top">
                           <span class="chart-card-name">${esc(it.label)}</span>
-                          ${it.fit ? '<span class="fit-badge">★ Phù hợp</span>' : ''}
+                          ${it.fit ? `<span class="fit-badge">${esc(badgeLabel)}</span>` : ''}
                         </div>
                         <div class="chart-card-desc">${esc(it.desc)}</div>
                       </button>
@@ -231,6 +231,90 @@ export class InspectorPanel {
       `;
     } else if (node.type === 'data_audit') {
       html += `<div class="form-field full" style="font-size:12px;color:#475569">Tự động quét lỗi cấu trúc, chất lượng EDA (Ch4.1), thiết kế biểu đồ (Ch2–3) và không gian cao chiều (Ch5). Bấm nút gợi ý bên dưới để tự thả &amp; nối dây Widget.</div>`;
+    } else if (node.type === 'error_viz') {
+      const etype = p.error_type || 'overview';
+      const outMode = p.output_mode || 'both';
+      const missCnt = colProfiles.filter((c) => (c.n_missing || 0) > 0).length;
+      const outCnt = colProfiles.filter((c) => (c.outlier_count || 0) > 0).length;
+      const skewCnt = colProfiles.filter((c) => c.skew != null && Math.abs(c.skew) >= 1.0).length;
+      const badStructCnt = colProfiles.filter((c) => c.scale === 'empty' || c.scale === 'id_index').length;
+      const hasCatTarget = catCols.length > 0;
+      const errHint = colProfiles.length
+        ? `Phát hiện sơ bộ: ${missCnt} cột thiếu dữ liệu, ${outCnt} cột có ngoại lai IQR, ${skewCnt} cột lệch mạnh, ${badStructCnt} cột thừa/ID.`
+        : 'Kết nối nguồn dữ liệu để tự động nhận diện loại lỗi.';
+      const errGroups = [
+        {
+          title: '1. Tổng quan chất lượng',
+          items: [
+            { id: 'overview', label: 'Tổng hợp chất lượng', desc: 'Quét nhanh Missing, Trùng lặp, Ngoại lai, Độ lệch cùng lúc', fit: missCnt > 0 || outCnt > 0 || skewCnt > 0 },
+          ],
+        },
+        {
+          title: '2. Kiểm tra chi tiết từng loại lỗi (Ch4.1)',
+          items: [
+            { id: 'missing', label: 'Dữ liệu thiếu (Missing)', desc: 'Bảng % thiếu, Bar tỷ lệ & Heatmap vị trí ô thiếu', fit: missCnt > 0 },
+            { id: 'outliers', label: 'Ngoại lai (Outliers)', desc: 'Ngưỡng IQR / 3-Sigma, Boxplot hoặc Scatter tô đỏ điểm lỗi', fit: outCnt > 0 },
+            { id: 'imbalance', label: 'Mất cân bằng lớp', desc: 'Tần suất %, tỷ lệ Max/Min & đường cân bằng đều', fit: hasCatTarget },
+            { id: 'duplicates', label: 'Trùng lặp, cột thừa', desc: 'Phân loại dòng sạch/thiếu/trùng & danh sách cột Unnamed/ID', fit: badStructCnt > 0 },
+            { id: 'skewness', label: 'Độ lệch (Skewness)', desc: 'Mean vs Median & Bar ngang hệ số lệch kèm ngưỡng ±1.0', fit: skewCnt > 0 },
+          ],
+        },
+      ];
+      html += `
+        <div class="form-field full">
+          <label>Chế độ hiển thị &amp; xuất code (.ipynb)</label>
+          <div class="mode-switch">
+            <button type="button" class="mode-btn ${outMode === 'table' ? 'active' : ''}" data-mode-val="table">📋 Chỉ xuất Bảng</button>
+            <button type="button" class="mode-btn ${outMode === 'chart' ? 'active' : ''}" data-mode-val="chart">📊 Chỉ xuất Biểu đồ</button>
+            <button type="button" class="mode-btn ${outMode === 'both' ? 'active' : ''}" data-mode-val="both">📋+📊 Bảng kèm Biểu đồ</button>
+          </div>
+        </div>
+        ${buildCategorizedPicker('Loại lỗi dữ liệu cần kiểm tra', etype, errGroups, errHint, 'error_type', '★ Nên kiểm tra')}
+        ${etype === 'outliers' ? `
+          <div class="form-field">
+            <label>Quy tắc phát hiện</label>
+            <select data-param="outlier_rule">
+              <option value="iqr" ${(p.outlier_rule || 'iqr') === 'iqr' ? 'selected' : ''}>Tukey IQR [Q1 - k·IQR, Q3 + k·IQR]</option>
+              <option value="3sigma" ${p.outlier_rule === '3sigma' ? 'selected' : ''}>Quy tắc 3-Sigma [Mean ± k·Std]</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label>${p.outlier_rule === '3sigma' ? 'Hệ số k (Sigma)' : 'Hệ số k (IQR)'}</label>
+            <input type="number" min="1" max="5" step="0.5" data-param="${p.outlier_rule === '3sigma' ? 'sigma_k' : 'iqr_factor'}" value="${p.outlier_rule === '3sigma' ? (p.sigma_k ?? 3.0) : (p.iqr_factor ?? 1.5)}" />
+          </div>
+          ${outMode !== 'table' ? `
+            <div class="form-field">
+              <label>Kiểu biểu đồ ngoại lai</label>
+              <select data-param="outlier_chart_style">
+                <option value="boxplot" ${(p.outlier_chart_style || 'boxplot') === 'boxplot' ? 'selected' : ''}>Boxplot (đánh dấu ngưỡng)</option>
+                <option value="scatter" ${p.outlier_chart_style === 'scatter' ? 'selected' : ''}>Scatterplot (tô đỏ điểm lỗi)</option>
+              </select>
+            </div>
+          ` : ''}
+          <div class="form-field full">
+            <label>Cột số kiểm tra (để trống = tự ưu tiên cột có ngoại lai)</label>
+            ${multiPills('columns', numCols, p.columns)}
+          </div>
+        ` : ''}
+        ${etype === 'imbalance' ? `
+          <div class="form-field">
+            <label>Biến nhãn / phân loại cần kiểm tra</label>
+            <select data-param="target_col">${colOpts(catCols, p.target_col || '', true, '-- Tự chọn cột Target --')}</select>
+          </div>
+        ` : ''}
+        ${etype === 'skewness' ? `
+          <div class="form-field full">
+            <label>Cột số cần kiểm tra độ lệch (để trống = tất cả cột số chính)</label>
+            ${multiPills('columns', numCols, p.columns)}
+          </div>
+        ` : ''}
+        ${outMode !== 'table' ? `
+          <div class="form-field">
+            <label>Tiêu đề biểu đồ (tùy chọn)</label>
+            <input type="text" data-param="title" value="${esc(p.title || '')}" placeholder="Tự động nếu để trống" />
+          </div>
+        ` : ''}
+      `;
     } else if (node.type === 'filter_compute') {
       html += `
         <div class="form-field">
@@ -1034,8 +1118,18 @@ export class InspectorPanel {
     this.elParams.querySelectorAll('.chart-card[data-chart-pick]').forEach((card) => {
       card.addEventListener('click', () => {
         const nextType = card.dataset.chartPick;
-        if (nextType && nextType !== (node.params?.chart_type || '')) {
-          this.callbacks.onParamChange(node.id, 'chart_type', nextType);
+        const pickKey = card.dataset.pickKey || 'chart_type';
+        if (nextType && nextType !== (node.params?.[pickKey] || '')) {
+          this.callbacks.onParamChange(node.id, pickKey, nextType);
+        }
+      });
+    });
+
+    this.elParams.querySelectorAll('.mode-btn[data-mode-val]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextMode = btn.dataset.modeVal;
+        if (nextMode && nextMode !== (node.params?.output_mode || 'both')) {
+          this.callbacks.onParamChange(node.id, 'output_mode', nextMode);
         }
       });
     });
@@ -1159,6 +1253,27 @@ export class InspectorPanel {
           this.callbacks.onSpawnQuickAction(node.id, act.widget_type, act.preset_params);
         });
       });
+    } else if (ui.kind === 'error_viz_result') {
+      const kpis = ui.kpis || [];
+      const toneStyle = (t) => (t === 'red' ? 'color:var(--red)' : t === 'amber' ? 'color:var(--amber)' : t === 'green' ? 'color:var(--green)' : 'color:var(--blue)');
+      this.elOutput.innerHTML = `
+        ${kpis.length ? `
+          <div class="kpi-grid">
+            ${kpis.map((k) => `<div class="kpi-card"><div class="kpi-val" style="${toneStyle(k.tone)}">${esc(k.value)}</div><div class="kpi-lbl">${esc(k.label)}</div></div>`).join('')}
+          </div>
+        ` : ''}
+        ${ui.summary_note ? `<div class="finding-card sev-info"><div class="finding-metric">🧪 ${esc(ui.summary_note)}</div></div>` : ''}
+        ${ui.table ? `<div style="margin-bottom:10px">${renderDataTable(ui.table, 12)}</div>` : ''}
+        ${ui.extra_table ? `<div style="font-size:12px;font-weight:700;margin:6px 0 4px">Mẫu dòng trùng lặp:</div>${renderDataTable(ui.extra_table, 12)}` : ''}
+        ${ui.image_base64 ? `
+          <div class="chart-frame">
+            <img src="data:image/png;base64,${ui.image_base64}" alt="Biểu đồ kiểm tra lỗi dữ liệu" />
+            <div class="chart-actions">
+              <a class="btn btn-ghost btn-sm" download="kiem_tra_loi_${esc(ui.error_type || 'overview')}.png" href="data:image/png;base64,${ui.image_base64}">⬇ Tải ảnh PNG</a>
+            </div>
+          </div>
+        ` : ''}
+      `;
     } else if (ui.kind === 'chart_advisor') {
       const recs = ui.recommendations || [];
       this.elOutput.innerHTML = `

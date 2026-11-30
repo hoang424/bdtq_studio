@@ -148,6 +148,14 @@ def _build_cell_outputs(node_res: dict[str, Any]) -> list[dict[str, Any]]:
         ]
         if lines:
             outputs.append({"output_type": "stream", "name": "stdout", "text": lines})
+    elif ui.get("kind") == "error_viz_result":
+        kpis = ui.get("kpis") or []
+        summary_note = ui.get("summary_note") or ""
+        parts = [f"{k['label']}: {k['value']}" for k in kpis]
+        if summary_note:
+            parts.append(summary_note)
+        if parts:
+            outputs.append({"output_type": "stream", "name": "stdout", "text": [" | ".join(parts) + "\n"]})
     elif ui.get("kind") == "classifier_eval_result":
         msg = f"Accuracy: {ui.get('accuracy')}\n"
         if ui.get("predicted_label") is not None:

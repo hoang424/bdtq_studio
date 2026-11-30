@@ -201,6 +201,702 @@ def _topological_sort(nodes: list[dict[str, Any]], edges: list[dict[str, Any]]) 
     return order, parents
 
 
+def _outlier_bounds(series: pd.Series, rule: str, iqr_factor: float, sigma_k: float) -> tuple[float, float, str]:
+    """Compute lower/upper outlier bounds using IQR or k-Sigma."""
+    if rule == "3sigma":
+        mu, sd = float(series.mean()), float(series.std())
+        return mu - sigma_k * sd, mu + sigma_k * sd, f"{sigma_k:g}-Sigma"
+    q1, q3 = float(series.quantile(0.25)), float(series.quantile(0.75))
+    iqr = q3 - q1
+    return q1 - iqr_factor * iqr, q3 + iqr_factor * iqr, f"IQR×{iqr_factor:g}"
+
+
+def _resolve_error_num_cols(df: pd.DataFrame, profile: dict[str, Any], raw_cols: Any, limit: int = 6) -> list[str]:
+    """Resolve valid numeric columns for error inspection."""
+    groups = get_columns_by_role_and_scale(profile)
+    cols = [c for c in (raw_cols or []) if c in df.columns and pd.api.types.is_numeric_dtype(df[c])]
+    if cols:
+        return cols[:limit]
+    pool = groups["numeric_features"] or groups["numeric_all"]
+    return [c for c in pool if c in df.columns and df[c].dropna().shape[0] >= 4][:limit]
+
+
+def _resolve_error_target_col(df: pd.DataFrame, profile: dict[str, Any], raw_target: Any) -> str:
+    """Resolve categorical target column for class imbalance inspection."""
+    groups = get_columns_by_role_and_scale(profile)
+    cand = str(raw_target or "").strip()
+    if cand and cand in df.columns:
+        return cand
+    t = profile.get("target_col")
+    if t and t in df.columns and t in groups["categorical_all"]:
+        return t
+    for c in groups["categorical_all"]:
+        if 2 <= df[c].dropna().nunique() <= 15:
+            return c
+    return groups["categorical_all"][0] if groups["categorical_all"] else ""
+
+
+def _build_error_overview(
+    df: pd.DataFrame, profile: dict[str, Any], draw_chart: bool, custom_title: str
+) -> dict[str, Any]:
+    groups = get_columns_by_role_and_scale(profile)
+    n_rows, n_cols = int(df.shape[0]), int(df.shape[1])
+    total_cells = max(n_rows * n_cols, 1)
+    n_miss_cells = int(df.isna().sum().sum())
+    n_miss_rows = int(df.isna().any(axis=1).sum()) if n_rows else 0
+    n_dups = int(df.duplicated().sum()) if n_rows else 0
+    n_clean_rows = int((~df.duplicated() & ~df.isna().any(axis=1)).sum()) if n_rows else 0
+    bad_struct_cols = groups["empty_cols"] + groups["id_cols"]
+
+    miss_pct_ser = (df.isna().mean() * 100.0).sort_values(ascending=False) if n_rows else pd.Series(dtype=float)
+    miss_col_cnt = int((miss_pct_ser > 0).sum())
+
+    num_cols = [c for c in (groups["numeric_features"] or groups["numeric_all"]) if df[c].dropna().shape[0] >= 4]
+    out_counts: dict[str, int] = {}
+    skew_vals: dict[str, float] = {}
+    for c in num_cols:
+        s = df[c].dropna()
+        low, high, _ = _outlier_bounds(s, "iqr", 1.5, 3.0)
+        out_counts[c] = int(((s < low) | (s > high)).sum())
+        if len(s) >= 8 and float(s.std()) > 0:
+            skew_vals[c] = round(float(s.skew()), 2)
+
+    out_col_cnt = sum(1 for v in out_counts.values() if v > 0)
+    skew_col_cnt = sum(1 for v in skew_vals.values() if abs(v) >= 1.0)
+
+    table_rows = [
+        ["Tổng kích thước bảng", f"{n_rows} × {n_cols}", f"{total_cells} ô dữ liệu", "Thông tin"],
+        ["Ô dữ liệu bị thiếu (Missing)", str(n_miss_cells), f"{round(n_miss_cells / total_cells * 100, 2)}% toàn bảng ({miss_col_cnt} cột)", "Cần xử lý" if n_miss_cells > 0 else "Sạch"],
+        ["Dòng dữ liệu trùng lặp", str(n_dups), f"{round(n_dups / max(n_rows, 1) * 100, 2)}% số dòng", "Cần xử lý" if n_dups > 0 else "Sạch"],
+        ["Cột thừa (Rỗng / ID)", str(len(bad_struct_cols)), ", ".join(bad_struct_cols[:5]) or "Không có", "Nên loại bỏ" if bad_struct_cols else "Sạch"],
+        ["Ngoại lai (Quy tắc IQR×1.5)", f"{sum(out_counts.values())} điểm", f"Xuất hiện ở {out_col_cnt}/{len(num_cols)} cột số", "Cần lưu ý" if out_col_cnt > 0 else "Ổn định"],
+        ["Độ lệch mạnh (|Skew| ≥ 1)", f"{skew_col_cnt} cột", ", ".join(f"{k} ({v})" for k, v in skew_vals.items() if abs(v) >= 1.0)[:60] or "Không có", "Cân nhắc Log/IQR" if skew_col_cnt > 0 else "Cân đối"],
+    ]
+
+    img_b64 = None
+    if draw_chart:
+        fig, axes = plt.subplots(2, 2, figsize=(11.2, 7.6))
+        # (1) Missing % top cols
+        top_miss = miss_pct_ser[miss_pct_ser > 0].head(8)
+        if len(top_miss) > 0:
+            bars = axes[0, 0].barh(top_miss.index[::-1].astype(str), top_miss.values[::-1], color="#dc2626", alpha=0.85)
+            axes[0, 0].bar_label(bars, fmt="%.1f%%", padding=3, fontsize=8)
+            axes[0, 0].set_xlim(0, max(15.0, float(top_miss.max()) * 1.18))
+        else:
+            axes[0, 0].text(0.5, 0.5, "Không có ô thiếu (0% Missing)", ha="center", va="center", color="#047857", fontweight="bold", transform=axes[0, 0].transAxes)
+        axes[0, 0].set_title("1. Tỷ lệ dữ liệu thiếu (% Missing)", fontsize=10, fontweight="bold")
+        _apply_ch3_style(axes[0, 0], "x")
+
+        # (2) Row quality split
+        miss_only = max(0, n_rows - n_clean_rows - n_dups)
+        q_labels = ["Hợp lệ hoàn toàn", "Có Missing", "Trùng lặp"]
+        q_vals = [n_clean_rows, miss_only, n_dups]
+        q_cols = ["#009E73", "#f59e0b", "#dc2626"]
+        qb = axes[0, 1].bar(q_labels, q_vals, color=q_cols, alpha=0.88)
+        axes[0, 1].bar_label(qb, padding=2, fontsize=8.5)
+        axes[0, 1].set_title("2. Chất lượng từng dòng dữ liệu", fontsize=10, fontweight="bold")
+        _apply_ch3_style(axes[0, 1], "y")
+
+        # (3) Outliers by numeric col
+        top_out = sorted(out_counts.items(), key=lambda kv: kv[1], reverse=True)[:6]
+        if top_out:
+            o_names = [k for k, _ in top_out][::-1]
+            o_vals = [v for _, v in top_out][::-1]
+            ob = axes[1, 0].barh(o_names, o_vals, color="#0284c7", alpha=0.85)
+            axes[1, 0].bar_label(ob, padding=3, fontsize=8)
+        else:
+            axes[1, 0].text(0.5, 0.5, "Không có cột định lượng phù hợp", ha="center", va="center", color="#64748b", transform=axes[1, 0].transAxes)
+        axes[1, 0].set_title("3. Số điểm ngoại lai theo cột (IQR)", fontsize=10, fontweight="bold")
+        _apply_ch3_style(axes[1, 0], "x")
+
+        # (4) Skewness
+        top_sk = sorted(skew_vals.items(), key=lambda kv: abs(kv[1]), reverse=True)[:6]
+        if top_sk:
+            s_names = [k for k, _ in top_sk][::-1]
+            s_vals = [v for _, v in top_sk][::-1]
+            s_colors = ["#dc2626" if abs(v) >= 1.0 else ("#f59e0b" if abs(v) >= 0.5 else "#009E73") for v in s_vals]
+            axes[1, 1].barh(s_names, s_vals, color=s_colors, alpha=0.88)
+            axes[1, 1].axvline(-1.0, color="#dc2626", linestyle="--", linewidth=1)
+            axes[1, 1].axvline(1.0, color="#dc2626", linestyle="--", linewidth=1)
+            axes[1, 1].axvline(0.0, color="#64748b", linewidth=0.8)
+        else:
+            axes[1, 1].text(0.5, 0.5, "Chưa đủ dữ liệu tính độ lệch", ha="center", va="center", color="#64748b", transform=axes[1, 1].transAxes)
+        axes[1, 1].set_title("4. Hệ số lệch Skewness (ngưỡng ±1.0)", fontsize=10, fontweight="bold")
+        _apply_ch3_style(axes[1, 1], "x")
+
+        fig.suptitle(custom_title or "Tổng hợp kiểm tra dữ liệu lỗi (Ch4.1 EDA)", fontsize=12, fontweight="bold", y=1.01)
+        fig.tight_layout()
+        img_b64 = _fig_to_base64(fig)
+
+    return {
+        "kpis": [
+            {"label": "Ô Missing", "value": str(n_miss_cells), "tone": "red" if n_miss_cells else "green"},
+            {"label": "Dòng trùng", "value": str(n_dups), "tone": "amber" if n_dups else "green"},
+            {"label": "Cột ngoại lai", "value": str(out_col_cnt), "tone": "amber" if out_col_cnt else "green"},
+            {"label": "Cột lệch mạnh", "value": str(skew_col_cnt), "tone": "amber" if skew_col_cnt else "green"},
+        ],
+        "summary_note": f"Tổng quan chất lượng: {n_clean_rows}/{n_rows} dòng sạch hoàn toàn; {miss_col_cnt} cột thiếu dữ liệu; {out_col_cnt} cột có ngoại lai IQR.",
+        "table": {"columns": ["Chỉ tiêu kiểm tra", "Số lượng", "Chi tiết / Tỷ lệ", "Đánh giá"], "rows": table_rows},
+        "image_base64": img_b64,
+        "subtitle": f"Tổng hợp lỗi ({n_miss_cells} Missing, {n_dups} trùng)",
+    }
+
+
+def _build_error_missing(df: pd.DataFrame, draw_chart: bool, custom_title: str) -> dict[str, Any]:
+    n_rows = int(df.shape[0])
+    miss_cnt = df.isna().sum()
+    miss_pct = (df.isna().mean() * 100.0).round(2)
+    sorted_cols = miss_cnt.sort_values(ascending=False).index.tolist()
+
+    rows = []
+    for c in sorted_cols:
+        cnt = int(miss_cnt[c])
+        pct = float(miss_pct[c])
+        if cnt == 0 and len(rows) >= 10:
+            continue
+        lvl = "Nghiêm trọng (>50%)" if pct > 50 else ("Trung bình" if cnt > 0 else "Sạch")
+        hint = "Cân nhắc bỏ cột" if pct > 50 else ("Điền Median/Mode" if cnt > 0 else "Giữ nguyên")
+        rows.append([str(c), str(cnt), f"{pct:.2f}%", lvl, hint])
+
+    miss_cols_only = [c for c in sorted_cols if int(miss_cnt[c]) > 0]
+    total_miss = int(miss_cnt.sum())
+    miss_rows = int(df.isna().any(axis=1).sum()) if n_rows else 0
+
+    img_b64 = None
+    if draw_chart:
+        fig, axes = plt.subplots(1, 2, figsize=(11.4, 4.3), gridspec_kw={"width_ratios": [1.0, 1.35]})
+        plot_cols = miss_cols_only[:12] if miss_cols_only else list(df.columns)[:8]
+        vals = [float(miss_pct[c]) for c in plot_cols]
+        if miss_cols_only:
+            bars = axes[0].barh([str(c) for c in plot_cols][::-1], vals[::-1], color="#dc2626", alpha=0.86)
+            axes[0].bar_label(bars, fmt="%.1f%%", padding=3, fontsize=8)
+            axes[0].axvline(50.0, color="#b45309", linestyle="--", linewidth=1.1, label="Ngưỡng 50%")
+            axes[0].set_xlim(0, max(58.0, max(vals) * 1.18))
+            axes[0].legend(frameon=False, fontsize=8)
+        else:
+            axes[0].text(0.5, 0.5, "Dữ liệu đầy đủ (0% Missing)", ha="center", va="center", color="#047857", fontweight="bold", transform=axes[0].transAxes)
+        axes[0].set_title("Tỷ lệ % dữ liệu thiếu theo cột", fontsize=10, fontweight="bold")
+        axes[0].set_xlabel("% Missing")
+        _apply_ch3_style(axes[0], "x")
+
+        # Missing matrix heatmap (subsample evenly to max 250 rows)
+        hm_df = df[plot_cols] if plot_cols else df
+        if len(hm_df) > 250:
+            idx = np.linspace(0, len(hm_df) - 1, 250, dtype=int)
+            hm_df = hm_df.iloc[idx]
+        sbn.heatmap(hm_df.isna().astype(int), cmap="Reds", vmin=0, vmax=1, cbar=False, yticklabels=False, ax=axes[1])
+        axes[1].set_title(f"Ma trận vị trí ô thiếu (đỏ = Missing, n={len(hm_df)} dòng mẫu)", fontsize=10, fontweight="bold")
+        axes[1].set_xlabel("Cột dữ liệu")
+        axes[1].tick_params(axis="x", rotation=30, labelsize=8)
+        fig.suptitle(custom_title or "Kiểm tra dữ liệu bị thiếu (Ch4.1 Slide 6)", fontsize=11.5, fontweight="bold", y=1.02)
+        fig.tight_layout()
+        img_b64 = _fig_to_base64(fig)
+
+    return {
+        "kpis": [
+            {"label": "Tổng ô Missing", "value": str(total_miss), "tone": "red" if total_miss else "green"},
+            {"label": "Cột có Missing", "value": f"{len(miss_cols_only)}/{df.shape[1]}", "tone": "amber" if miss_cols_only else "green"},
+            {"label": "Dòng bị ảnh hưởng", "value": f"{miss_rows}/{n_rows}", "tone": "amber" if miss_rows else "green"},
+        ],
+        "summary_note": (
+            f"Phát hiện {total_miss} ô thiếu tại {len(miss_cols_only)} cột (ảnh hưởng {miss_rows}/{n_rows} dòng)."
+            if total_miss else "Toàn bộ bảng dữ liệu đầy đủ, không có giá trị bị thiếu."
+        ),
+        "table": {"columns": ["Cột", "Số ô thiếu", "Tỷ lệ %", "Mức độ", "Gợi ý xử lý"], "rows": rows},
+        "image_base64": img_b64,
+        "subtitle": f"Missing: {total_miss} ô ({len(miss_cols_only)} cột)",
+    }
+
+
+def _build_error_outliers(
+    df: pd.DataFrame, profile: dict[str, Any], params: dict[str, Any], draw_chart: bool, custom_title: str
+) -> tuple[dict[str, Any], list[str]]:
+    rule = str(params.get("outlier_rule") or "iqr")
+    style = str(params.get("outlier_chart_style") or "boxplot")
+    iqr_factor = float(params.get("iqr_factor", 1.5))
+    sigma_k = float(params.get("sigma_k", 3.0))
+    cols = _resolve_error_num_cols(df, profile, params.get("columns"), limit=6)
+    if not cols:
+        raise ValueError("Không có cột định lượng đủ dữ liệu (≥ 4 dòng hợp lệ) để kiểm tra ngoại lai.")
+
+    # When user didn't pick specific columns, prioritize columns that actually contain outliers
+    if not params.get("columns"):
+        groups = get_columns_by_role_and_scale(profile)
+        all_num = [c for c in (groups["numeric_features"] or groups["numeric_all"]) if c in df.columns and df[c].dropna().shape[0] >= 4]
+        scored = []
+        for c in all_num:
+            s = df[c].dropna()
+            low, high, _ = _outlier_bounds(s, rule, iqr_factor, sigma_k)
+            cnt = int(((s < low) | (s > high)).sum())
+            scored.append((cnt > 0, cnt, c))
+        scored.sort(key=lambda t: (t[0], t[1]), reverse=True)
+        cols = [c for _, _, c in scored[:6]]
+
+    rows = []
+    total_out = 0
+    out_cols = 0
+    bounds_map: dict[str, tuple[float, float, str, int]] = {}
+    for c in cols:
+        s = df[c].dropna()
+        low, high, rule_lbl = _outlier_bounds(s, rule, iqr_factor, sigma_k)
+        mask = (df[c] < low) | (df[c] > high)
+        out_vals = df.loc[mask, c].dropna()
+        cnt = int(len(out_vals))
+        total_out += cnt
+        if cnt > 0:
+            out_cols += 1
+        bounds_map[c] = (low, high, rule_lbl, cnt)
+        sample_str = ", ".join(f"{float(v):.4g} (dòng {i})" for i, v in out_vals.head(12).items()) or "Không có"
+        rows.append([c, rule_lbl, f"{low:.4g}", f"{high:.4g}", str(cnt), f"{round(cnt / max(len(s), 1) * 100, 2)}%", sample_str])
+
+    img_b64 = None
+    if draw_chart:
+        plot_cols = cols[:4]
+        n_p = len(plot_cols)
+        fig, axes = plt.subplots(1, n_p, figsize=(max(6.4, 3.3 * n_p), 4.0))
+        if n_p == 1:
+            axes = [axes]
+        for ax, c in zip(axes, plot_cols):
+            s = df[c].dropna()
+            low, high, rule_lbl, cnt = bounds_map[c]
+            if style == "scatter":
+                is_out = (s < low) | (s > high)
+                x_pos = np.arange(len(s))
+                ax.scatter(x_pos[~is_out], s[~is_out], color="#0072B2", alpha=0.65, s=22, label="Bình thường")
+                if is_out.any():
+                    ax.scatter(x_pos[is_out], s[is_out], color="#dc2626", edgecolor="white", s=48, zorder=4, label=f"Ngoại lai ({cnt})")
+                ax.axhline(low, color="#dc2626", linestyle="--", linewidth=1.1)
+                ax.axhline(high, color="#dc2626", linestyle="--", linewidth=1.1)
+                ax.set_xlabel("Thứ tự dòng")
+                ax.legend(frameon=False, fontsize=7.5)
+            else:
+                sbn.boxplot(y=s, color="#dbeafe", flierprops={"marker": "o", "markerfacecolor": "#dc2626", "markeredgecolor": "white", "markersize": 6}, ax=ax)
+                ax.axhline(low, color="#dc2626", linestyle="--", linewidth=1.0, alpha=0.75)
+                ax.axhline(high, color="#dc2626", linestyle="--", linewidth=1.0, alpha=0.75)
+            ax.set_title(f"{c} ({cnt} ngoại lai)", fontsize=9.5, fontweight="bold")
+            _apply_ch3_style(ax, "y")
+        fig.suptitle(custom_title or f"Kiểm tra ngoại lai ({bounds_map[plot_cols[0]][2]}) — {'Scatter' if style == 'scatter' else 'Boxplot'}", fontsize=11, fontweight="bold", y=1.02)
+        fig.tight_layout()
+        img_b64 = _fig_to_base64(fig)
+
+    rule_name = f"{sigma_k:g}-Sigma" if rule == "3sigma" else f"IQR×{iqr_factor:g}"
+    return {
+        "kpis": [
+            {"label": "Quy tắc", "value": rule_name, "tone": "blue"},
+            {"label": "Tổng điểm ngoại lai", "value": str(total_out), "tone": "red" if total_out else "green"},
+            {"label": "Cột có ngoại lai", "value": f"{out_cols}/{len(cols)}", "tone": "amber" if out_cols else "green"},
+        ],
+        "summary_note": f"Kiểm tra {len(cols)} cột theo quy tắc {rule_name}: phát hiện {total_out} điểm ngoại lai tại {out_cols} cột.",
+        "table": {"columns": ["Cột", "Quy tắc", "Ngưỡng dưới", "Ngưỡng trên", "Số ngoại lai", "Tỷ lệ %", "Mẫu ngoại lai"], "rows": rows},
+        "image_base64": img_b64,
+        "subtitle": f"Ngoại lai ({rule_name}): {total_out} điểm",
+    }, cols
+
+
+def _build_error_imbalance(df: pd.DataFrame, profile: dict[str, Any], params: dict[str, Any], draw_chart: bool, custom_title: str) -> tuple[dict[str, Any], str]:
+    tcol = _resolve_error_target_col(df, profile, params.get("target_col"))
+    if not tcol:
+        raise ValueError("Chưa tìm thấy cột phân loại / nhãn mục tiêu phù hợp để kiểm tra mất cân bằng lớp.")
+
+    vc = df[tcol].fillna("Missing (NA)").astype(str).value_counts()
+    total = int(vc.sum())
+    k = len(vc)
+    expected_pct = round(100.0 / max(k, 1), 2)
+    ratio = round(float(vc.iloc[0] / max(vc.iloc[-1], 1)), 2) if k >= 2 else 1.0
+    status_txt = "Mất cân bằng rõ rệt" if ratio >= 1.5 else "Tương đối cân bằng"
+
+    rows = []
+    for label, cnt in vc.items():
+        pct = round(float(cnt / max(total, 1) * 100.0), 2)
+        diff = round(pct - expected_pct, 2)
+        rows.append([str(label), str(int(cnt)), f"{pct:.2f}%", f"{diff:+.2f}%"])
+
+    img_b64 = None
+    if draw_chart:
+        top_vc = vc.head(10)
+        fig, ax = plt.subplots(figsize=(7.6, 4.2))
+        colors = [OKABE_ITO[i % len(OKABE_ITO)] for i in range(len(top_vc))]
+        bars = ax.bar(top_vc.index.astype(str), top_vc.values, color=colors, alpha=0.9)
+        ax.bar_label(bars, labels=[f"{v} ({v/max(total,1)*100:.1f}%)" for v in top_vc.values], padding=3, fontsize=8.5)
+        if k >= 2:
+            ax.axhline(total / k, color="#dc2626", linestyle="--", linewidth=1.2, label=f"Mức cân bằng đều ({total/k:.1f} dòng/lớp)")
+            ax.legend(frameon=False, fontsize=8.5)
+        ax.set_title(custom_title or f"Phân bố các lớp của '{tcol}' (Tỷ lệ {ratio}:1 — {status_txt})", fontsize=10.5, fontweight="bold")
+        ax.set_ylabel("Số lượng quan sát")
+        ax.tick_params(axis="x", rotation=20 if len(top_vc) > 4 else 0)
+        ax.set_ylim(0, max(top_vc.values) * 1.18 if len(top_vc) else 1)
+        _apply_ch3_style(ax, "y")
+        fig.tight_layout()
+        img_b64 = _fig_to_base64(fig)
+
+    return {
+        "kpis": [
+            {"label": "Biến kiểm tra", "value": tcol, "tone": "blue"},
+            {"label": "Số lớp", "value": str(k), "tone": "blue"},
+            {"label": "Tỷ lệ Max/Min", "value": f"{ratio}:1", "tone": "red" if ratio >= 1.5 else "green"},
+        ],
+        "summary_note": f"Cột '{tcol}' có {k} lớp, tỷ lệ giữa lớp nhiều nhất và ít nhất là {ratio}:1 ({status_txt}).",
+        "table": {"columns": ["Nhãn lớp", "Số lượng", "Tỷ lệ %", f"Chênh vs cân bằng ({expected_pct}%)"], "rows": rows},
+        "image_base64": img_b64,
+        "subtitle": f"Mất cân bằng ({tcol}): {ratio}:1",
+    }, tcol
+
+
+def _build_error_duplicates(df: pd.DataFrame, profile: dict[str, Any], draw_chart: bool, custom_title: str) -> dict[str, Any]:
+    groups = get_columns_by_role_and_scale(profile)
+    n_rows = int(df.shape[0])
+    dup_mask = df.duplicated(keep="first") if n_rows else pd.Series(dtype=bool)
+    n_dups = int(dup_mask.sum()) if n_rows else 0
+    n_clean = int((~dup_mask & ~df.isna().any(axis=1)).sum()) if n_rows else 0
+    n_miss_only = max(0, n_rows - n_clean - n_dups)
+
+    rows = [
+        ["Dòng hợp lệ hoàn toàn (không trùng, không thiếu)", str(n_clean), f"{round(n_clean / max(n_rows, 1) * 100, 2)}%"],
+        ["Dòng không trùng nhưng có ô Missing", str(n_miss_only), f"{round(n_miss_only / max(n_rows, 1) * 100, 2)}%"],
+        ["Dòng trùng lặp hoàn toàn (Duplicate)", str(n_dups), f"{round(n_dups / max(n_rows, 1) * 100, 2)}%"],
+        ["Cột rỗng hoàn toàn (Empty / Unnamed)", str(len(groups["empty_cols"])), ", ".join(groups["empty_cols"]) or "Không có"],
+        ["Cột chỉ số / ID (không mang tính phân tích)", str(len(groups["id_cols"])), ", ".join(groups["id_cols"]) or "Không có"],
+    ]
+
+    extra_table = _df_preview_payload(df[dup_mask], max_rows=8) if n_dups > 0 else None
+
+    img_b64 = None
+    if draw_chart:
+        fig, ax = plt.subplots(figsize=(7.6, 3.9))
+        labels = ["Trùng lặp", "Có Missing", "Hợp lệ hoàn toàn"]
+        vals = [n_dups, n_miss_only, n_clean]
+        colors = ["#dc2626", "#f59e0b", "#009E73"]
+        bars = ax.barh(labels, vals, color=colors, alpha=0.88)
+        ax.bar_label(bars, labels=[f"{v} ({v/max(n_rows,1)*100:.1f}%)" for v in vals], padding=4, fontsize=8.5)
+        ax.set_xlim(0, max(vals) * 1.25 if max(vals) > 0 else 1)
+        ax.set_title(custom_title or "Kiểm tra dòng trùng lặp & chất lượng bản ghi", fontsize=10.5, fontweight="bold")
+        ax.set_xlabel("Số dòng")
+        _apply_ch3_style(ax, "x")
+        fig.tight_layout()
+        img_b64 = _fig_to_base64(fig)
+
+    bad_cols = len(groups["empty_cols"]) + len(groups["id_cols"])
+    return {
+        "kpis": [
+            {"label": "Dòng trùng lặp", "value": str(n_dups), "tone": "red" if n_dups else "green"},
+            {"label": "Dòng sạch hoàn toàn", "value": f"{n_clean}/{n_rows}", "tone": "green"},
+            {"label": "Cột rỗng / ID", "value": str(bad_cols), "tone": "amber" if bad_cols else "green"},
+        ],
+        "summary_note": f"Có {n_dups} dòng trùng lặp ({round(n_dups / max(n_rows, 1) * 100, 2)}%) và {bad_cols} cột rỗng/ID.",
+        "table": {"columns": ["Hạng mục chất lượng", "Số lượng", "Chi tiết / Tỷ lệ"], "rows": rows},
+        "extra_table": extra_table,
+        "image_base64": img_b64,
+        "subtitle": f"Trùng lặp: {n_dups} dòng | Cột thừa: {bad_cols}",
+    }
+
+
+def _build_error_skewness(df: pd.DataFrame, profile: dict[str, Any], params: dict[str, Any], draw_chart: bool, custom_title: str) -> tuple[dict[str, Any], list[str]]:
+    cols = _resolve_error_num_cols(df, profile, params.get("columns"), limit=10)
+    valid_cols = [c for c in cols if df[c].dropna().std() > 0]
+    if not valid_cols:
+        raise ValueError("Không có cột định lượng có phương sai > 0 để tính độ lệch Skewness.")
+
+    items = []
+    for c in valid_cols:
+        s = df[c].dropna()
+        sk = round(float(s.skew()), 3)
+        mu, med = round(float(s.mean()), 3), round(float(s.median()), 3)
+        if sk >= 1.0:
+            cls, hint = "Lệch phải mạnh", "Nên Log1p / Clip IQR / dùng Median"
+        elif sk <= -1.0:
+            cls, hint = "Lệch trái mạnh", "Nên Clip IQR / kiểm tra đáy"
+        elif abs(sk) >= 0.5:
+            cls, hint = "Lệch nhẹ", "Theo dõi thêm khi vẽ"
+        else:
+            cls, hint = "Gần đối xứng", "Phù hợp Mean / 3-Sigma"
+        items.append((c, mu, med, sk, cls, hint))
+
+    items.sort(key=lambda t: abs(t[3]), reverse=True)
+    rows = [[c, f"{mu:.4g}", f"{med:.4g}", f"{sk:.3f}", cls, hint] for c, mu, med, sk, cls, hint in items]
+    strong_cnt = sum(1 for item in items if abs(item[3]) >= 1.0)
+
+    img_b64 = None
+    if draw_chart:
+        fig, ax = plt.subplots(figsize=(7.8, max(3.6, 0.45 * len(items) + 1.8)))
+        names = [it[0] for it in items][::-1]
+        sk_vals = [it[3] for it in items][::-1]
+        colors = ["#dc2626" if abs(v) >= 1.0 else ("#f59e0b" if abs(v) >= 0.5 else "#009E73") for v in sk_vals]
+        bars = ax.barh(names, sk_vals, color=colors, alpha=0.88)
+        ax.bar_label(bars, fmt="%.2f", padding=3, fontsize=8.5)
+        ax.axvline(-1.0, color="#dc2626", linestyle="--", linewidth=1.1, label="Ngưỡng lệch mạnh (±1.0)")
+        ax.axvline(1.0, color="#dc2626", linestyle="--", linewidth=1.1)
+        ax.axvline(0.0, color="#475569", linewidth=0.9)
+        pad = max(1.4, max(abs(v) for v in sk_vals) * 1.25)
+        ax.set_xlim(-pad, pad)
+        ax.legend(frameon=False, fontsize=8.5)
+        ax.set_title(custom_title or "Kiểm tra độ lệch phân phối (Skewness)", fontsize=10.5, fontweight="bold")
+        ax.set_xlabel("Hệ số Skewness")
+        _apply_ch3_style(ax, "x")
+        fig.tight_layout()
+        img_b64 = _fig_to_base64(fig)
+
+    return {
+        "kpis": [
+            {"label": "Số cột kiểm tra", "value": str(len(items)), "tone": "blue"},
+            {"label": "Lệch mạnh (|Skew|≥1)", "value": str(strong_cnt), "tone": "red" if strong_cnt else "green"},
+        ],
+        "summary_note": f"Có {strong_cnt}/{len(items)} cột lệch mạnh (|Skewness| ≥ 1.0). Đỏ: lệch mạnh, Vàng: lệch nhẹ, Xanh: gần đối xứng.",
+        "table": {"columns": ["Cột", "Mean", "Median", "Skewness", "Phân loại", "Gợi ý xử lý"], "rows": rows},
+        "image_base64": img_b64,
+        "subtitle": f"Độ lệch: {strong_cnt}/{len(items)} cột lệch mạnh",
+    }, [it[0] for it in items]
+
+
+def _execute_error_viz(df_in: pd.DataFrame, profile_in: dict[str, Any], params: dict[str, Any]) -> dict[str, Any]:
+    error_type = str(params.get("error_type") or "overview")
+    output_mode = str(params.get("output_mode") or "both")
+    if output_mode not in ("table", "chart", "both"):
+        output_mode = "both"
+    draw_chart = output_mode in ("chart", "both")
+    show_table = output_mode in ("table", "both")
+    custom_title = str(params.get("title") or "").strip()
+
+    code_ctx: dict[str, Any] = {
+        "error_type": error_type,
+        "output_mode": output_mode,
+        "outlier_rule": str(params.get("outlier_rule") or "iqr"),
+        "outlier_chart_style": str(params.get("outlier_chart_style") or "boxplot"),
+        "iqr_factor": float(params.get("iqr_factor", 1.5)),
+        "sigma_k": float(params.get("sigma_k", 3.0)),
+    }
+
+    if error_type == "missing":
+        res = _build_error_missing(df_in, draw_chart, custom_title)
+    elif error_type == "outliers":
+        res, resolved_cols = _build_error_outliers(df_in, profile_in, params, draw_chart, custom_title)
+        code_ctx["resolved_cols"] = resolved_cols
+    elif error_type == "imbalance":
+        res, resolved_target = _build_error_imbalance(df_in, profile_in, params, draw_chart, custom_title)
+        code_ctx["resolved_target"] = resolved_target
+    elif error_type == "duplicates":
+        res = _build_error_duplicates(df_in, profile_in, draw_chart, custom_title)
+    elif error_type == "skewness":
+        res, resolved_cols = _build_error_skewness(df_in, profile_in, params, draw_chart, custom_title)
+        code_ctx["resolved_cols"] = resolved_cols
+    else:
+        res = _build_error_overview(df_in, profile_in, draw_chart, custom_title)
+        code_ctx["error_type"] = "overview"
+
+    ui_payload = {
+        "kind": "error_viz_result",
+        "error_type": code_ctx["error_type"],
+        "output_mode": output_mode,
+        "kpis": res["kpis"],
+        "summary_note": res["summary_note"],
+        "table": res["table"] if show_table else None,
+        "extra_table": res.get("extra_table") if show_table else None,
+        "image_base64": res["image_base64"] if draw_chart else None,
+    }
+    mode_tag = {"table": "Bảng", "chart": "Biểu đồ", "both": "Bảng & Biểu đồ"}[output_mode]
+    return {
+        "ui": ui_payload,
+        "subtitle": f"{res['subtitle']} [{mode_tag}]",
+        "warnings": [],
+        "code_ctx": code_ctx,
+    }
+
+
+def _generate_error_viz_code(
+    in_var: str, params: dict[str, Any], context: dict[str, Any]
+) -> tuple[str, list[str], set[str]]:
+    etype = str(context.get("error_type") or params.get("error_type") or "overview")
+    mode = str(context.get("output_mode") or params.get("output_mode") or "both")
+    want_table = mode in ("table", "both")
+    want_chart = mode in ("chart", "both")
+    imports: set[str] = {"pd"}
+    if want_chart:
+        imports.update({"plt", "sbn", "np"})
+
+    lines: list[str] = []
+    title_str = str(params.get("title") or "").strip()
+
+    if etype == "missing":
+        md = "### Kiểm tra dữ liệu lỗi: Dữ liệu bị thiếu (Missing)"
+        if want_table:
+            lines.extend([
+                "miss_tbl = pd.DataFrame({",
+                f"    'so_o_thieu': {in_var}.isna().sum(),",
+                f"    'ty_le_%': ({in_var}.isna().mean() * 100).round(2),",
+                "}).sort_values('so_o_thieu', ascending=False)",
+                "print('Tổng ô Missing:', int(miss_tbl['so_o_thieu'].sum()))",
+                "miss_tbl",
+            ])
+        if want_chart:
+            lines.extend([
+                f"miss_pct = ({in_var}.isna().mean() * 100).sort_values(ascending=False)",
+                "cols_plot = miss_pct[miss_pct > 0].index.tolist()[:12] or list(" + in_var + ".columns)[:8]",
+                "fig, axes = plt.subplots(1, 2, figsize=(11, 4.2))",
+                "if (miss_pct[cols_plot] > 0).any():",
+                "    bars = axes[0].barh([str(c) for c in cols_plot[::-1]], miss_pct[cols_plot[::-1]].values, color='#dc2626')",
+                "    axes[0].bar_label(bars, fmt='%.1f%%', padding=3)",
+                "    axes[0].axvline(50, color='#b45309', linestyle='--', label='Ngưỡng 50%')",
+                "else:",
+                "    axes[0].text(0.5, 0.5, '0% Missing', ha='center', va='center', transform=axes[0].transAxes)",
+                "axes[0].set_title('Tỷ lệ % dữ liệu thiếu')",
+                f"sbn.heatmap({in_var}[cols_plot].head(250).isna().astype(int), cmap='Reds', vmin=0, vmax=1, cbar=False, yticklabels=False, ax=axes[1])",
+                "axes[1].set_title('Ma trận vị trí ô thiếu (đỏ = Missing)')",
+                f"fig.suptitle({repr(title_str or 'Kiểm tra dữ liệu thiếu (Missing)')}, fontweight='bold')",
+                "plt.tight_layout()",
+                "plt.show()",
+            ])
+
+    elif etype == "outliers":
+        cols = context.get("resolved_cols") or []
+        rule = str(context.get("outlier_rule") or "iqr")
+        style = str(context.get("outlier_chart_style") or "boxplot")
+        factor = float(context.get("iqr_factor", 1.5))
+        sigma_k = float(context.get("sigma_k", 3.0))
+        rule_lbl = f"{sigma_k:g}-Sigma" if rule == "3sigma" else f"IQR×{factor:g}"
+        md = f"### Kiểm tra dữ liệu lỗi: Ngoại lai ({rule_lbl})"
+        lines.append(f"cols = {cols}")
+        if want_table:
+            lines.append("out_rows = []")
+            lines.append("for c in cols:")
+            lines.append(f"    s = {in_var}[c].dropna()")
+            if rule == "3sigma":
+                lines.append("    mu, sd = s.mean(), s.std()")
+                lines.append(f"    low, high = mu - {sigma_k} * sd, mu + {sigma_k} * sd")
+            else:
+                lines.append("    q1, q3 = s.quantile([0.25, 0.75])")
+                lines.append("    iqr = q3 - q1")
+                lines.append(f"    low, high = q1 - {factor} * iqr, q3 + {factor} * iqr")
+            lines.extend([
+                "    cnt = int(((s < low) | (s > high)).sum())",
+                "    out_rows.append({'cot': c, 'nguong_duoi': round(low, 3), 'nguong_tren': round(high, 3), 'so_ngoai_lai': cnt})",
+                "pd.DataFrame(out_rows)",
+            ])
+        if want_chart:
+            plot_cols = cols[:4]
+            lines.extend([
+                f"plot_cols = {plot_cols}",
+                "fig, axes = plt.subplots(1, len(plot_cols), figsize=(max(6.4, 3.2 * len(plot_cols)), 4))",
+                "if len(plot_cols) == 1: axes = [axes]",
+                "for ax, c in zip(axes, plot_cols):",
+                f"    s = {in_var}[c].dropna()",
+            ])
+            if rule == "3sigma":
+                lines.append(f"    low, high = s.mean() - {sigma_k} * s.std(), s.mean() + {sigma_k} * s.std()")
+            else:
+                lines.append("    q1, q3 = s.quantile([0.25, 0.75])")
+                lines.append(f"    low, high = q1 - {factor} * (q3 - q1), q3 + {factor} * (q3 - q1)")
+            if style == "scatter":
+                lines.extend([
+                    "    is_out = (s < low) | (s > high)",
+                    "    x_idx = np.arange(len(s))",
+                    "    ax.scatter(x_idx[~is_out], s[~is_out], color='#0072B2', alpha=0.65, s=20, label='Bình thường')",
+                    "    ax.scatter(x_idx[is_out], s[is_out], color='#dc2626', s=45, label='Ngoại lai')",
+                    "    ax.legend(frameon=False, fontsize=8)",
+                ])
+            else:
+                lines.append("    sbn.boxplot(y=s, color='#dbeafe', flierprops={'markerfacecolor': '#dc2626'}, ax=ax)")
+            lines.extend([
+                "    ax.axhline(low, color='#dc2626', linestyle='--', linewidth=1)",
+                "    ax.axhline(high, color='#dc2626', linestyle='--', linewidth=1)",
+                "    ax.set_title(f'{c} ({int(((s < low) | (s > high)).sum())} lỗi)')",
+                f"fig.suptitle({repr(title_str or f'Kiểm tra ngoại lai ({rule_lbl})')}, fontweight='bold')",
+                "plt.tight_layout()",
+                "plt.show()",
+            ])
+
+    elif etype == "imbalance":
+        tcol = str(context.get("resolved_target") or "")
+        md = f"### Kiểm tra dữ liệu lỗi: Mất cân bằng lớp (`{tcol}`)"
+        lines.append(f"vc = {in_var}[{repr(tcol)}].fillna('Missing').astype(str).value_counts()")
+        if want_table:
+            lines.extend([
+                "imb_tbl = pd.DataFrame({'so_luong': vc, 'ty_le_%': (vc / vc.sum() * 100).round(2)})",
+                "print('Tỷ lệ Max/Min:', round(vc.iloc[0] / max(vc.iloc[-1], 1), 2))",
+                "imb_tbl",
+            ])
+        if want_chart:
+            lines.extend([
+                "fig, ax = plt.subplots(figsize=(7.5, 4))",
+                "bars = ax.bar([str(x) for x in vc.index[:10]], vc.values[:10], color='#0072B2')",
+                "ax.bar_label(bars, padding=3)",
+                "ax.axhline(vc.sum() / max(len(vc), 1), color='#dc2626', linestyle='--', label='Mức cân bằng đều')",
+                f"ax.set_title({repr(title_str or f'Phân bố lớp của {tcol}')}, fontweight='bold')",
+                "ax.legend(frameon=False)",
+                "plt.tight_layout()",
+                "plt.show()",
+            ])
+
+    elif etype == "duplicates":
+        md = "### Kiểm tra dữ liệu lỗi: Dòng trùng lặp & chất lượng bản ghi"
+        lines.extend([
+            f"dup_mask = {in_var}.duplicated()",
+            "n_dups = int(dup_mask.sum())",
+            f"n_clean = int((~dup_mask & ~{in_var}.isna().any(axis=1)).sum())",
+            f"n_miss_only = max(0, len({in_var}) - n_clean - n_dups)",
+        ])
+        if want_table:
+            lines.extend([
+                "print(f'Hợp lệ: {n_clean} | Có Missing: {n_miss_only} | Trùng lặp: {n_dups}')",
+                f"if n_dups > 0: {in_var}[dup_mask].head(10)",
+            ])
+        if want_chart:
+            lines.extend([
+                "fig, ax = plt.subplots(figsize=(7.5, 3.8))",
+                "bars = ax.barh(['Trùng lặp', 'Có Missing', 'Hợp lệ'], [n_dups, n_miss_only, n_clean], color=['#dc2626', '#f59e0b', '#009E73'])",
+                "ax.bar_label(bars, padding=4)",
+                f"ax.set_title({repr(title_str or 'Tỷ trọng chất lượng dòng dữ liệu')}, fontweight='bold')",
+                "plt.tight_layout()",
+                "plt.show()",
+            ])
+
+    elif etype == "skewness":
+        cols = context.get("resolved_cols") or []
+        md = "### Kiểm tra dữ liệu lỗi: Độ lệch phân phối (Skewness)"
+        lines.append(f"sk_cols = {cols}")
+        lines.append(f"sk_ser = {in_var}[sk_cols].skew().sort_values(key=abs, ascending=False).round(3)")
+        if want_table:
+            lines.extend([
+                f"skew_tbl = pd.DataFrame({{'mean': {in_var}[sk_cols].mean().round(3), 'median': {in_var}[sk_cols].median().round(3), 'skewness': sk_ser}})",
+                "skew_tbl",
+            ])
+        if want_chart:
+            lines.extend([
+                "colors = ['#dc2626' if abs(v) >= 1 else ('#f59e0b' if abs(v) >= 0.5 else '#009E73') for v in sk_ser[::-1]]",
+                "fig, ax = plt.subplots(figsize=(7.6, max(3.6, 0.45 * len(sk_ser) + 1.5)))",
+                "bars = ax.barh([str(x) for x in sk_ser.index[::-1]], sk_ser.values[::-1], color=colors)",
+                "ax.bar_label(bars, fmt='%.2f', padding=3)",
+                "ax.axvline(-1.0, color='#dc2626', linestyle='--'); ax.axvline(1.0, color='#dc2626', linestyle='--')",
+                f"ax.set_title({repr(title_str or 'Độ lệch Skewness theo cột (ngưỡng ±1.0)')}, fontweight='bold')",
+                "plt.tight_layout()",
+                "plt.show()",
+            ])
+
+    else:
+        md = "### Kiểm tra dữ liệu lỗi: Tổng hợp chất lượng (EDA)"
+        if want_table:
+            lines.extend([
+                f"summary_err = pd.DataFrame({{'missing_o': {in_var}.isna().sum(), 'missing_%': ({in_var}.isna().mean() * 100).round(2)}})",
+                f"print('Số dòng trùng lặp:', int({in_var}.duplicated().sum()))",
+                "summary_err[summary_err['missing_o'] > 0]",
+            ])
+        if want_chart:
+            lines.extend([
+                "fig, axes = plt.subplots(1, 2, figsize=(11, 4))",
+                f"mp = ({in_var}.isna().mean() * 100).sort_values(ascending=False).head(8)",
+                "axes[0].barh(mp.index[::-1].astype(str), mp.values[::-1], color='#dc2626')",
+                "axes[0].set_title('Tỷ lệ % Missing theo cột')",
+                f"num_c = {in_var}.select_dtypes(include='number').columns[:6]",
+                f"sk = {in_var}[num_c].skew().fillna(0)",
+                "axes[1].barh(sk.index.astype(str), sk.values, color='#0284c7')",
+                "axes[1].axvline(-1.0, color='#dc2626', linestyle='--'); axes[1].axvline(1.0, color='#dc2626', linestyle='--')",
+                "axes[1].set_title('Độ lệch Skewness (±1.0)')",
+                f"fig.suptitle({repr(title_str or 'Tổng hợp kiểm tra dữ liệu lỗi')}, fontweight='bold')",
+                "plt.tight_layout()",
+                "plt.show()",
+            ])
+
+    return md, lines, imports
+
+
 def _build_node_code(
     node_type: str,
     in_var: str,
@@ -260,6 +956,11 @@ def _build_node_code(
         lines.append(f"}})")
         lines.append(f"print('Số dòng trùng lặp:', {in_var}.duplicated().sum())")
         lines.append("audit_df")
+
+    elif node_type == "error_viz":
+        md, code_lines, req_imports = _generate_error_viz_code(in_var, params, context)
+        imports.update(req_imports)
+        lines.extend(code_lines)
 
     elif node_type == "filter_compute":
         imports.update({"pd"})
@@ -1488,6 +2189,14 @@ def _execute_single_node(
         audit = run_data_audit(df_in, profile_in)
         ui = {"kind": "audit_report", **audit}
         subtitle = f"{audit['stats']['total_issues']} vấn đề được phát hiện"
+        df_out, profile_out = df_in, profile_in
+
+    elif ntype == "error_viz":
+        ev_res = _execute_error_viz(df_in, profile_in, params)
+        ui = ev_res["ui"]
+        subtitle = ev_res["subtitle"]
+        warnings.extend(ev_res["warnings"])
+        code_ctx = ev_res["code_ctx"]
         df_out, profile_out = df_in, profile_in
 
     elif ntype == "filter_compute":
@@ -3449,7 +4158,7 @@ def execute_pipeline(
                 }
                 continue
             df_in, profile_in, in_var, parent_hash = runtime_state[pid]
-            if ntype in ("data_audit", "desc_stats", "chart_advisor", "dist_chart", "amount_chart", "composition_chart", "trend_chart", "corr_chart", "geo_chart", "classifier_eval"):
+            if ntype in ("data_audit", "error_viz", "desc_stats", "chart_advisor", "dist_chart", "amount_chart", "composition_chart", "trend_chart", "corr_chart", "geo_chart", "classifier_eval"):
                 out_var = in_var
             else:
                 out_var = next_var(ntype, params)

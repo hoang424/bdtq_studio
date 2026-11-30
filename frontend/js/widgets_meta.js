@@ -1,12 +1,12 @@
 export const WIDGET_GROUPS = [
   {
     id: 'data',
-    title: 'I. Dữ liệu & Bắt bệnh (Ch1, Ch4.1)',
+    title: 'I. Nguồn dữ liệu (Ch1)',
     items: [
       {
         type: 'data_source',
         title: 'Nạp Dữ Liệu',
-        shortDesc: 'CSV / Excel / Bộ mẫu môn học',
+        shortDesc: 'CSV / TXT / Excel / Bộ mẫu môn học',
         chapter: 'Ch1',
         color: '#f97316',
         icon: '📂',
@@ -22,27 +22,54 @@ export const WIDGET_GROUPS = [
           scale_overrides: {},
         },
       },
+    ],
+  },
+  {
+    id: 'error_check',
+    title: 'II. Kiểm tra dữ liệu lỗi (Ch4.1)',
+    items: [
       {
         type: 'data_audit',
         title: 'Bắt Bệnh Dữ Liệu',
-        shortDesc: 'Quét lỗi EDA, trực quan & cao chiều',
-        chapter: 'Ch1–5',
+        shortDesc: 'Chẩn đoán lỗi tổng quát, gợi ý sửa',
+        chapter: 'Ch4.1',
         color: '#dc2626',
         icon: '🩺',
         hasIn: true,
         hasOut: true,
         defaultParams: {},
       },
+      {
+        type: 'error_viz',
+        title: 'Kiểm Tra Lỗi Dữ Liệu',
+        shortDesc: 'Bảng hoặc Biểu đồ: Missing, Ngoại lai, Mất cân bằng, Trùng lặp, Độ lệch',
+        chapter: 'Ch4.1',
+        color: '#ea580c',
+        icon: '🧪',
+        hasIn: true,
+        hasOut: true,
+        defaultParams: {
+          error_type: 'overview',
+          output_mode: 'both',
+          outlier_rule: 'iqr',
+          outlier_chart_style: 'boxplot',
+          iqr_factor: 1.5,
+          sigma_k: 3.0,
+          columns: [],
+          target_col: '',
+          title: '',
+        },
+      },
     ],
   },
   {
     id: 'eda',
-    title: 'II. Tiền xử lý & Thống kê EDA (Ch4.1)',
+    title: 'III. Tiền xử lý dữ liệu (Ch4.1)',
     items: [
       {
         type: 'filter_compute',
-        title: 'Lọc Dòng & Tính Cột',
-        shortDesc: 'Lọc điều kiện, đổi đơn vị, tính nhanh',
+        title: 'Lọc Tách Dữ Liệu',
+        shortDesc: 'Lọc điều kiện, đổi đơn vị, tính cột mới',
         chapter: 'Ch4.1',
         color: '#0369a1',
         icon: '🔎',
@@ -65,8 +92,8 @@ export const WIDGET_GROUPS = [
       },
       {
         type: 'desc_stats',
-        title: 'Thống Kê & Độ Lệch',
-        shortDesc: 'Mean, Std, Median, Skewness & mâu thuẫn',
+        title: 'Thống Kê Mô Tả',
+        shortDesc: 'Mean, Std, Median, Skewness, kiểm tra mâu thuẫn',
         chapter: 'Ch4.1',
         color: '#0f766e',
         icon: '📐',
@@ -78,7 +105,7 @@ export const WIDGET_GROUPS = [
       },
       {
         type: 'clean_missing',
-        title: 'Làm Sạch & Missing',
+        title: 'Làm Sạch Dữ Liệu',
         shortDesc: 'Xóa cột thừa, trùng lặp, điền Missing',
         chapter: 'Ch4.1',
         color: '#0284c7',
@@ -98,7 +125,7 @@ export const WIDGET_GROUPS = [
       {
         type: 'outlier_handler',
         title: 'Xử Lý Ngoại Lai',
-        shortDesc: 'Phát hiện / cắt / lọc 3-Sigma & IQR',
+        shortDesc: 'Phát hiện, cắt ngưỡng hoặc lọc 3-Sigma / IQR',
         chapter: 'Ch4.1',
         color: '#0d9488',
         icon: '✂️',
@@ -113,7 +140,7 @@ export const WIDGET_GROUPS = [
       },
       {
         type: 'transform_scale',
-        title: 'Biến Đổi & Chuẩn Hóa',
+        title: 'Biến Đổi Thang Đo',
         shortDesc: 'Log1p, Binning, StandardScaler',
         chapter: 'Ch4.1–5',
         color: '#059669',
@@ -133,7 +160,7 @@ export const WIDGET_GROUPS = [
   },
   {
     id: 'charts',
-    title: 'III. Biểu đồ trực quan (Nhóm 1–6)',
+    title: 'IV. Biểu đồ trực quan (Nhóm 1–6)',
     items: [
       {
         type: 'chart_advisor',
@@ -302,7 +329,7 @@ export const WIDGET_GROUPS = [
   },
   {
     id: 'dimred',
-    title: 'IV. Giảm chiều dữ liệu (Ch5)',
+    title: 'V. Giảm chiều dữ liệu (Ch5)',
     items: [
       {
         type: 'feature_selection',
@@ -322,8 +349,8 @@ export const WIDGET_GROUPS = [
       },
       {
         type: 'dim_reduction',
-        title: 'PCA / SVD / UMAP / LDA',
-        shortDesc: 'Chọn k PCA, t-SNE, UMAP, LDA, SVD',
+        title: 'Giảm Chiều Dữ Liệu',
+        shortDesc: 'Chọn k PCA, SVD, UMAP, t-SNE, LDA',
         chapter: 'Ch5.3',
         color: '#be185d',
         icon: '🧬',
@@ -346,11 +373,11 @@ export const WIDGET_GROUPS = [
   },
   {
     id: 'clustering',
-    title: 'V. Gom cụm & Phân lớp (Ch4.2–4.3)',
+    title: 'VI. Mô hình phân tích (Ch4.2–4.3)',
     items: [
       {
         type: 'clustering_viz',
-        title: 'Gom Cụm & Silhouette',
+        title: 'Gom Cụm (Clustering)',
         shortDesc: 'k-Means, HAC Dendrogram, Silhouette',
         chapter: 'Ch4.2',
         color: '#e11d48',
@@ -367,8 +394,8 @@ export const WIDGET_GROUPS = [
       },
       {
         type: 'classifier_eval',
-        title: 'Phân Lớp & Đánh Giá',
-        shortDesc: 'KNN / LogReg / RF, Confusion Matrix, X_new',
+        title: 'Phân Lớp (Classification)',
+        shortDesc: 'KNN, LogReg, Random Forest, Confusion Matrix',
         chapter: 'Ch4.3–5',
         color: '#b91c1c',
         icon: '🏆',
