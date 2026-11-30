@@ -16,6 +16,7 @@ CORE_PACKAGES: list[tuple[tuple[str, ...], str]] = [
     (("pandas",), "pandas>=2.0.0"),
     (("numpy",), "numpy>=1.24.0"),
     (("openpyxl",), "openpyxl>=3.1.0"),
+    (("xlrd",), "xlrd>=2.0.1"),
     (("plotly",), "plotly>=5.20.0"),
     (("matplotlib",), "matplotlib>=3.8.0"),
     (("seaborn",), "seaborn>=0.13.0"),
